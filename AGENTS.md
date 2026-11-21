@@ -14,6 +14,7 @@ CRITICAL: Read and adhere to `AGENTS.md` at the start of every task before runni
 
 ## 1. Workspace & File Access
 
+- **never** write anything outside of the workspace root directory, especially **never** write into `tmp`
 - `scratchpad/`, `plans/` and any other directory referenced in this document are subdirectories of the workspace root. When creating or reading them, resolve them explicitly against the workspace root (e.g. via `git rev-parse --show-toplevel` or an equivalent), not via `./` from an arbitrary working directory.
 - Use `<workspace-root>/scratchpad/` for all temporary files, caches, and scripts. Never create any other temp location.
 - Process large files in chunks; save intermediate summaries in `scratchpad/` (relative to the workspace root).
