@@ -1,0 +1,422 @@
+// pi-web-terminal bridge: single-file HTTP + WS server (zero native deps).
+//
+// Output: polls `tmux capture-pane -p -e -t <target>` every 150ms and diffs the
+// screen against the previous frame, sending only changed lines over the WS.
+// This mirrors the pane 1:1 (full ANSI, colors, TUI, widgets) at the pane's real
+// size without attaching a second client: no PTY needed, no SIGWINCH, the
+// desktop pane is never resized or disturbed.
+// Input: forwarded via `tmux send-keys -l` (raw bytes, no interpretation) or
+// `send-keys <KEY>` for named keys (Esc/Ctrl/C-m/...). Esc/Ctrl go to named
+// keys because `send-keys -l` would swallow the raw byte 0x1b/0x03.
+//
+// Endpoints:
+//   POST   /auth               {password} -> {token}        (any IP, shared password)
+//   POST   /sessions           upsert session               (127.0.0.1 only, no auth)
+//   PATCH  /sessions/:id       {shared}                    (127.0.0.1 only)
+//   DELETE /sessions/:id                                           (127.0.0.1 only)
+//   GET    /sessions           token auth, shared-only list
+//   WS     /stream?token=&session=  token auth; screen frames out, input in
+//
+// Auth: single shared secret in ~/.pi/mirror/token (created 0600 on first start).
+// Plain HTTP is intentional: LAN is reached through WireGuard/FritzBox tunnel.
+
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { WebSocketServer, WebSocket } from "ws";
+
+// Port must be in networking.firewall.allowedTCPPorts on the NixOS host.
+const PORT = Number(process.env.MIRROR_PORT || 30840);
+const TOKEN_FILE = path.join(os.homedir(), ".pi", "mirror", "token");
+const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "web");
+const CAPTURE_INTERVAL_MS = 150;
+
+// ---------------------------------------------------------------- token file
+// The shared password IS the file content (~/.pi/mirror/token). Read on every
+// check so the user can change the password live: just overwrite the file,
+// no bridge restart needed. Created with a random value only if the file is
+// missing entirely; an existing empty file means "password not set yet".
+function initSecretFile() {
+  fs.mkdirSync(path.dirname(TOKEN_FILE), { recursive: true });
+  try {
+    fs.accessSync(TOKEN_FILE);
+    const t = fs.readFileSync(TOKEN_FILE, "utf8").trim();
+    if (t.length >= 4) return;
+    console.warn(`[bridge] WARNING: password file ${TOKEN_FILE} is empty — auth is disabled until you set a password there.`);
+  } catch (e) {
+    if (e.code === "ENOENT") {
+      const t = crypto.randomBytes(24).toString("hex");
+      fs.writeFileSync(TOKEN_FILE, t + "\n", { mode: 0o600 });
+      console.log(`[bridge] created new auth token in ${TOKEN_FILE}`);
+    }
+  }
+}
+function currentSecret() {
+  try {
+    const t = fs.readFileSync(TOKEN_FILE, "utf8").trim();
+    if (t.length >= 4) return t;
+  } catch {}
+  return null;
+}
+initSecretFile();
+
+// ---------------------------------------------------------------- nerd font
+// The web terminal needs a font with Nerd Font icon codepoints (pi's TUI icons).
+// Bundled WOFF2 (system-agnostic: NixOS, Linux, macOS, anywhere). No network,
+// no system font scanning.
+let nerdFontCache = { reg: null, bold: null };
+function findNerdFonts() {
+  if (nerdFontCache.reg || nerdFontCache.bold) return nerdFontCache;
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  for (const ext of ["woff2", "ttf"]) {
+    const reg = path.join(dir, `nerdfont.${ext}`);
+    const bold = path.join(dir, `nerdfont-bold.${ext}`);
+    if (fs.existsSync(reg)) nerdFontCache.reg = nerdFontCache.reg || reg;
+    if (fs.existsSync(bold)) nerdFontCache.bold = nerdFontCache.bold || bold;
+  }
+  return nerdFontCache;
+}
+function serveFont(res, kind) {
+  const f = kind === "bold" ? findNerdFonts().bold : findNerdFonts().reg;
+  if (!f || !fs.existsSync(f)) { res.writeHead(404); res.end(); return; }
+  const data = fs.readFileSync(f);
+  const ct = f.endsWith(".woff2") ? "font/woff2" : f.endsWith(".otf") ? "font/otf" : "font/ttf";
+  res.writeHead(200, { "content-type": ct, "content-length": data.length, "cache-control": "public, max-age=31536000, immutable" });
+  res.end(data);
+}
+
+// ---------------------------------------------------------------- tmux binary
+// NixOS: tmux usually only exists in the Nix store (no system PATH entry). The
+// extension passes MIRROR_TMUX (already resolved); the store scan is the fallback
+// for manually started bridges. Re-resolved if the cached path vanishes (NixOS updates).
+let tmuxBinCache = null;
+function findTmuxBin() {
+  if (tmuxBinCache) {
+    try { if (fs.existsSync(tmuxBinCache)) return tmuxBinCache; } catch {}
+    tmuxBinCache = null; // vanished — re-resolve
+  }
+  const envBin = process.env.MIRROR_TMUX;
+  if (envBin && path.isAbsolute(envBin)) return (tmuxBinCache = envBin);
+  for (const dir of (process.env.PATH || "").split(":")) {
+    if (!dir) continue;
+    const p = path.join(dir, "tmux");
+    try { if (fs.existsSync(p)) return (tmuxBinCache = p); } catch {}
+  }
+  try {
+    const dirs = fs.readdirSync("/nix/store").filter((n) => n.includes("-tmux-"));
+    for (const n of dirs.sort()) {
+      const p = path.join("/nix/store", n, "bin", "tmux");
+      if (fs.existsSync(p)) return (tmuxBinCache = p);
+    }
+  } catch {}
+  return "tmux"; // last resort: let ENOENT surface
+}
+
+// ------------------------------------------------------------ registry
+// id -> { id, tmuxTarget, cwd, sessionFile, pid, shared, createdAt }
+const registry = new Map();
+
+// --------------------------------------------------------------- helpers
+function sendJson(res, code, obj) {
+  res.writeHead(code, { "content-type": "application/json" });
+  res.end(JSON.stringify(obj));
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = "";
+    req.on("data", (c) => {
+      data += c;
+      if (data.length > 1e6) {
+        reject(new Error("body too large"));
+        req.destroy();
+      }
+    });
+    req.on("end", () => resolve(data));
+    req.on("error", reject);
+  });
+}
+
+function isLoopback(req) {
+  const a = req.socket.remoteAddress;
+  return a === "127.0.0.1" || a === "::1";
+}
+
+// A registered session carries tmuxSocket (full path, used with `tmux -S`) or
+// null for the default socket, plus tmuxTarget ("session" or "session:win.pane").
+function tmuxBase(s) {
+  return s.tmuxSocket ? ["-S", s.tmuxSocket] : [];
+}
+
+function tmuxExec(s, args, { timeout = 5000 } = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(findTmuxBin(), [...tmuxBase(s), ...args], { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) reject(Object.assign(new Error(stderr?.trim() || err.message), { code: err.code }));
+      else resolve(stdout);
+    });
+  });
+}
+
+// --------------------------------------------------------------- HTTP
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, "http://x");
+    const p = url.pathname;
+
+    if (req.method === "POST" && p === "/auth") {
+      const body = JSON.parse(await readBody(req) || "{}");
+      const secret = currentSecret();
+      if (secret && body.password === secret) sendJson(res, 200, { token: secret });
+      else sendJson(res, 401, { error: "wrong password" });
+      return;
+    }
+
+    if (p === "/sessions" && req.method === "POST" && isLoopback(req)) {
+      const body = JSON.parse(await readBody(req) || "{}");
+      if (!body.id || !body.tmuxTarget) return sendJson(res, 400, { error: "id and tmuxTarget required" });
+      registry.set(body.id, {
+        id: body.id,
+        name: body.name || "",
+        tmuxTarget: body.tmuxTarget,
+        tmuxSocket: body.tmuxSocket || null,
+        cwd: body.cwd || "",
+        sessionFile: body.sessionFile || "",
+        pid: body.pid || null,
+        shared: body.shared !== false,
+        createdAt: Date.now(),
+      });
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    const sessMatch = p.match(/^\/sessions\/([^/]+)$/);
+    if (sessMatch) {
+      const id = decodeURIComponent(sessMatch[1]);
+      if (req.method === "PATCH") {
+        // loopback, or token-authenticated (web UI renames from the phone)
+        const secret = currentSecret();
+        const authed = isLoopback(req) || (secret && url.searchParams.get("token") === secret);
+        if (!authed) return sendJson(res, 401, { error: "bad token" });
+        const s = registry.get(id);
+        if (!s) return sendJson(res, 404, { error: "no such session" });
+        const body = JSON.parse(await readBody(req) || "{}");
+        if ("shared" in body) s.shared = !!body.shared;
+        if (typeof body.name === "string") s.name = body.name;
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      if (req.method === "DELETE" && isLoopback(req)) {
+        registry.delete(id);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      if (req.method === "GET" && isLoopback(req)) {
+        const s = registry.get(id);
+        if (!s) return sendJson(res, 404, { error: "no such session" });
+        sendJson(res, 200, s);
+        return;
+      }
+    }
+
+    const closeMatch = p.match(/^\/sessions\/([^/]+)\/close$/);
+    if (closeMatch && req.method === "POST") {
+      // token-authenticated (any client with the shared password) or loopback
+      const secret = currentSecret();
+      const authed = isLoopback(req) || (secret && url.searchParams.get("token") === secret);
+      if (!authed) return sendJson(res, 401, { error: "bad token" });
+      const closeId = decodeURIComponent(closeMatch[1]);
+      const s = registry.get(closeId);
+      if (!s) return sendJson(res, 404, { error: "no such session" });
+      // resolve the pane to its session name, then kill that session
+      let sessName = "";
+      try {
+        const out = await tmuxExec(s, ["display-message", "-p", "-t", s.tmuxTarget, "#{session_name}"]);
+        sessName = (out || "").trim();
+      } catch {}
+      if (sessName) {
+        try { await tmuxExec(s, ["kill-session", "-t", sessName]); } catch {}
+      }
+      registry.delete(closeId);
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (req.method === "GET" && p === "/sessions") {
+      const secret = currentSecret();
+      if (!secret || url.searchParams.get("token") !== secret) return sendJson(res, 401, { error: "bad token" });
+      sendJson(res, 200, { sessions: [...registry.values()].filter((s) => s.shared) });
+      return;
+    }
+
+    // health check: no auth — used by the pi extension (/mirror status)
+    if (req.method === "GET" && p === "/healthz") {
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    // nerd font for the web terminal (pi's TUI icon glyphs)
+    if (req.method === "GET" && p === "/font.woff2") return serveFont(res, "reg");
+    if (req.method === "GET" && p === "/font-bold.woff2") return serveFont(res, "bold");
+
+    // static web UI
+    if (req.method === "GET") {
+      const f = p === "/" ? "/index.html" : p;
+      const fp = path.join(WEB_DIR, path.normalize(f).replace(/^(\.\.[/\\])+/, ""));
+      if (fp.startsWith(WEB_DIR) && fs.existsSync(fp) && fs.statSync(fp).isFile()) {
+        const ext = path.extname(fp);
+        const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
+        res.writeHead(200, { "content-type": types[ext] || "application/octet-stream" });
+        res.end(fs.readFileSync(fp));
+        return;
+      }
+    }
+
+    sendJson(res, 404, { error: "not found" });
+  } catch (e) {
+    sendJson(res, 500, { error: String(e.message) });
+  }
+});
+
+// --------------------------------------------------------------- WS /stream
+const wss = new WebSocketServer({ server, path: "/stream" });
+
+// strip trailing spaces per line for stable diffs (tmux pads with spaces)
+function normalizeScreen(text) {
+  return text.replace(/\n+$/, "").split("\n").map((l) => l.replace(/\s+$/, ""));
+}
+
+// Diff two screens: returns a minimal ANSI frame updating only changed lines.
+function diffScreen(prev, cur) {
+  const rows = Math.max(prev.length, cur.length);
+  let out = "";
+  for (let i = 0; i < rows; i++) {
+    const a = prev[i] ?? "", b = cur[i] ?? "";
+    if (a !== b) {
+      // move to column 1 of row i+1 (1-based), print line, clear to end of line
+      out += `\x1b[${i + 1};1H${b}\x1b[K`;
+    }
+  }
+  return out;
+}
+
+wss.on("connection", (ws, req) => {
+  const url = new URL(req.url, "http://x");
+  const secret = currentSecret();
+  if (!secret || url.searchParams.get("token") !== secret) return ws.close(4001, "bad token");
+  const s = registry.get(url.searchParams.get("session") || "");
+  if (!s) return ws.close(4002, "unknown session");
+
+  let closed = false;
+  let prevLines = [];
+  let timer = null;
+  let lastSize = null;
+
+  async function tick() {
+    if (closed) return;
+    try {
+      const raw = await tmuxExec(s, ["capture-pane", "-p", "-e", "-t", s.tmuxTarget]);
+      const lines = normalizeScreen(raw);
+      const sizeM = await tmuxExec(s, ["display-message", "-p", "-t", s.tmuxTarget, "#{window_width}x#{window_height}"])
+        .then((o) => o.trim().split("\n").pop()).catch(() => null);
+      const m = sizeM && sizeM.match(/^(\d+)x(\d+)$/);
+      const cols = m ? Number(m[1]) : 80;
+      const rows = m ? Number(m[2]) : lines.length;
+      const frame = diffScreen(prevLines, lines);
+      prevLines = lines;
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (!lastSize || lastSize.cols !== cols || lastSize.rows !== rows) {
+        ws.send(JSON.stringify({ type: "size", cols, rows }));
+        lastSize = { cols, rows };
+      }
+      if (frame) ws.send(frame);
+    } catch (e) {
+      // capture failed: tmux server/session is gone -> notify, stop, close socket
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "closed", reason: "tmux session ended" }));
+      }
+      stop();
+      setTimeout(() => { if (ws.readyState === WebSocket.OPEN) ws.close(1000, "tmux session ended"); }, 100);
+    }
+  }
+
+  function stop() {
+    if (closed) return;
+    closed = true;
+    if (timer) clearInterval(timer);
+  }
+
+  // input from browser: raw bytes OR {"type":"key","key":"esc|cc|enter|tab"}
+  ws.on("message", (msg) => {
+    if (closed) return;
+    const data = msg.toString();
+    if (data.startsWith("{")) {
+      try {
+        const m = JSON.parse(data);
+        if (m.type === "key" && typeof m.key === "string") {
+          const NAMED = { esc: "Escape", cc: "C-c", enter: "Enter", tab: "Tab" };
+          if (NAMED[m.key]) {
+            sendNamed([NAMED[m.key]]);
+            return;
+          }
+        }
+      } catch {}
+    }
+    // route control bytes through named keys (send-keys -l would swallow them),
+    // everything else goes out as raw literal text
+    if (/[\x03\x1b]/.test(data)) {
+      let rest = "";
+      for (const ch of data) {
+        if (ch === "\x1b") sendNamed(["Escape"]);
+        else if (ch === "\x03") sendNamed(["C-c"]);
+        else rest += ch;
+      }
+      if (rest) sendRaw(rest);
+      return;
+    }
+    sendRaw(data);
+  });
+
+  function sendRaw(text) {
+    tmuxExec(s, ["send-keys", "-l", "-t", s.tmuxTarget, text]).catch((e) =>
+      console.error(`[bridge] send-keys failed: ${e.message}`),
+    );
+  }
+  function sendNamed(keys) {
+    tmuxExec(s, ["send-keys", "-t", s.tmuxTarget, ...keys]).catch((e) =>
+      console.error(`[bridge] send-keys failed: ${e.message}`),
+    );
+  }
+
+  ws.on("close", stop);
+  ws.on("error", stop);
+
+  // initial probe then steady interval
+  tick().then(() => {
+    if (!closed) timer = setInterval(tick, CAPTURE_INTERVAL_MS);
+  });
+});
+
+// liveness sweep: drop registrations whose tmux pane no longer exists
+// (covers hard-killed panes where pi's session_shutdown never fired)
+setInterval(async () => {
+  for (const s of [...registry.values()]) {
+    try {
+      await tmuxExec(s, ["has-session", "-t", s.tmuxTarget]);
+    } catch {
+      registry.delete(s.id);
+      console.log(`[bridge] dropped dead session ${s.id}`);
+    }
+  }
+}, 30000).unref();
+
+server.listen(PORT, "0.0.0.0", () => {
+  const nets = os.networkInterfaces();
+  const ips = Object.values(nets).flat().filter((i) => i.family === "IPv4" && !i.internal).map((i) => i.address);
+  console.log(`[bridge] pi-web-terminal bridge listening on 0.0.0.0:${PORT}`);
+  ips.forEach((ip) => console.log(`[bridge] LAN URL: http://${ip}:${PORT}`));
+  console.log(`[bridge] auth token file: ${TOKEN_FILE}`);
+});

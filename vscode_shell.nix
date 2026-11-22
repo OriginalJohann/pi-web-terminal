@@ -15,6 +15,7 @@ pkgs.mkShell {
     python3Packages.pymysql
     git
     bash
+    nodejs_latest
   ];
 
   shellHook = ''

@@ -28,6 +28,8 @@
 
       * `/mirror status`: Display current mirror state, `tmux` target details (session/window/pane), bridge connection status, and the local network URL (plus auth token/QR hint if applicable).
 
+  * **Added 2026-11-21 (user requirement):** a slash command that opens the password/token file (`~/.pi/mirror/token`) in the system's default editor, so the user can set/change the password from inside pi without leaving the prompt.
+
   * **Local Bridge & Web Server:**
 
     * Maintain a live registry of shared `pi` sessions backed by `tmux`.

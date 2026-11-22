@@ -1,0 +1,21 @@
+{
+  "name": "pi-tmux-mirror",
+  "version": "0.1.0",
+  "private": true,
+  "description": "pi extension: mirror tmux panes running pi to a phone over the LAN (bridge auto-starts, /mirror commands)",
+  "keywords": [
+    "pi",
+    "pi-agent",
+    "pi-extension",
+    "pi-package",
+    "tmux",
+    "mirror",
+    "mobile"
+  ],
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  }
+}

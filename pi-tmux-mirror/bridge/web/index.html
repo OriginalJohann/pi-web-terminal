@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>pi mirror</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css">
+<style>
+  /* Nerd Font (JetBrains Mono + icons) served by the bridge from the local
+     Nix store — required for pi's TUI icon glyphs (no tofu boxes). */
+  @font-face { font-family: "Nerd Mono"; src: url("/font.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+  @font-face { font-family: "Nerd Mono"; src: url("/font-bold.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background: #0b0e14; color: #e2e8f0;
+               font-family: system-ui, sans-serif; }
+  #app { display: flex; flex-direction: column; height: 100%; }
+  header { display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+            background: #11151f; border-bottom: 1px solid #1e2533; font-size: 14px; }
+  header .title { font-weight: 600; }
+  header .spacer { flex: 1; }
+  select, button, input { background: #1a2130; color: #e2e8f0; border: 1px solid #2a3346;
+                           border-radius: 6px; padding: 5px 8px; font-size: 14px; }
+  button { cursor: pointer; }
+  button:active { background: #24304a; }
+  #close { color: #f87171; border-color: #4a2530; }
+  #term-wrap { flex: 1; min-height: 0; padding: 4px 2px; overflow: auto; }
+  #toolbar { display: flex; gap: 6px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+             background: #11151f; border-top: 1px solid #1e2533; }
+  #toolbar button { flex: 1; max-width: 90px; padding: 10px 0; font-size: 13px; font-weight: 600; }
+  #login { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+            background: #0b0e14; z-index: 10; }
+  #login .box { width: min(90vw, 320px); }
+  #login input { width: 100%; padding: 10px; font-size: 16px; margin-bottom: 10px; }
+  #login button { width: 100%; padding: 10px; font-size: 16px; }
+  #login .err { color: #f87171; font-size: 13px; min-height: 16px; }
+  .hidden { display: none !important; }
+  #status { font-size: 12px; color: #8b96ab; }
+  #status.bad { color: #f87171; }
+</style>
+</head>
+<body>
+<div id="login" class="hidden">
+  <div class="box">
+    <h2>pi mirror</h2>
+    <input id="password" type="password" placeholder="password" autocomplete="current-password">
+    <div class="err" id="login-err"></div>
+    <button id="login-btn">Connect</button>
+  </div>
+</div>
+
+<div id="app" class="hidden">
+  <header>
+    <span class="title">pi mirror</span>
+    <select id="sessions"></select>
+    <button id="refresh" title="refresh list">⟳</button>
+    <button id="rename" title="rename the selected session">✎</button>
+    <button id="close" title="close (kill) the selected session">✕</button>
+    <div class="spacer"></div>
+    <span id="status"></span>
+  </header>
+  <div id="term-wrap"><div id="term"></div></div>
+  <div id="toolbar">
+    <button data-k="esc">Esc</button>
+    <button data-k="cc">Ctrl+C</button>
+    <button data-k="enter">Enter</button>
+    <button data-k="altenter">Alt+↵</button>
+    <button data-k="tab">Tab</button>
+    <button data-k="up">↑</button>
+    <button data-k="down">↓</button>
+    <button data-k="left">←</button>
+    <button data-k="right">→</button>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.js"></script>
+<script>
+// Terminal mirror UI.
+// The bridge polls `tmux capture-pane` and sends {type:"size"} + ANSI diff frames;
+// the pane size always wins (that IS the resize lock — the bridge never resizes
+// the pane, the web client renders at pane size, no SIGWINCH).
+const KEY_BYTES = { esc: "\x1b", cc: "\x03", enter: "\r", altenter: "\x1b\r",
+                    tab: "\t", up: "\x1b[A", down: "\x1b[B", left: "\x1b[D", right: "\x1b[C" };
+
+const $ = (id) => document.getElementById(id);
+// No FitAddon: the server owns the size ({type:"size"}), so xterm renders at
+// pane size (120x35) inside a scrollable wrapper; users pinch-zoom to read.
+let term = new Terminal({
+  cursorBlink: false, cursorInactive: true, fontSize: 13, scrollback: 10000,
+  scrollOnUserInput: true, allowProposedApi: true,
+  fontFamily: '"Nerd Mono", "JetBrains Mono", ui-monospace, "Cascadia Code", Menlo, monospace',
+});
+term.open($("term"));
+term.onData((d) => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(d); });
+
+let ws = null;
+let currentSession = null;
+
+function setStatus(t, bad) { $("status").textContent = t; $("status").className = bad ? "bad" : ""; }
+
+function openStream(id) {
+  if (ws) { try { ws.close(); } catch {} ws = null; }
+  currentSession = id;
+  term.reset();
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/stream?token=${encodeURIComponent(TOKEN)}&session=${encodeURIComponent(id)}`);
+  ws.onopen = () => setStatus("connected");
+  ws.onmessage = (ev) => {
+    const t = typeof ev.data;
+    if (t === "string") {
+      if (ev.data.startsWith("{")) {
+        const m = JSON.parse(ev.data);
+        if (m.type === "size") { term.resize(m.cols, m.rows); return; }
+        if (m.type === "closed") { setStatus(m.reason || "closed", true); term.write(`\r\n\x1b[31m${m.reason || "closed"}\x1b[0m`); return; }
+      }
+      // otherwise: ANSI diff frame
+      term.write(ev.data);
+    }
+  };
+  ws.onclose = (e) => { setStatus(e.reason || "disconnected", true); ws = null; };
+  ws.onerror = () => setStatus("error", true);
+}
+
+async function refreshSessions() {
+  let r;
+  try { r = await fetch(`/sessions?token=${encodeURIComponent(TOKEN)}`); } catch { return; }
+  if (r.status === 401) return showLogin();
+  const data = await r.json();
+  const sessions = data.sessions;
+  const sel = $("sessions");
+  const prev = currentSession;
+  sel.innerHTML = "";
+  for (const s of sessions) {
+    const o = document.createElement("option");
+    o.value = s.id;
+    const name = s.name || (s.cwd ? s.cwd.split("/").pop() : s.id);
+    o.textContent = name;
+    sel.appendChild(o);
+  }
+  if (!sessions.length) { sel.innerHTML = "<option value=''></option>"; sel.options[0].textContent = "(none)"; }
+  const want = prev && sessions.some((s) => s.id === prev) ? prev : sessions[0] && sessions[0].id;
+  if (want && want !== currentSession) openStream(want);
+}
+$("refresh").addEventListener("click", refreshSessions);
+$("rename").addEventListener("click", async () => {
+  const sel = $("sessions");
+  const id = sel.value;
+  if (!id) return;
+  const cur = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : "";
+  const name = prompt("Session name:", cur);
+  if (name === null || name === "") return;
+  try {
+    const r = await fetch(`/sessions/${encodeURIComponent(id)}?token=${encodeURIComponent(TOKEN)}`, {
+      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name })
+    });
+    if (r.ok) refreshSessions(); else setStatus(`rename failed (${r.status})`, true);
+  } catch { setStatus("rename failed", true); }
+});
+$("close").addEventListener("click", async () => {
+  const id = $("sessions").value;
+  if (!id) return;
+  if (!confirm("Close this session? The tmux pane is killed and pi exits.")) return;
+  try {
+    await fetch(`/sessions/${encodeURIComponent(id)}/close?token=${encodeURIComponent(TOKEN)}`, { method: "POST" });
+    if (ws) { try { ws.close(); } catch {} ws = null; currentSession = null; term.reset(); }
+    refreshSessions();
+  } catch {}
+});
+setInterval(refreshSessions, 10000);
+$("sessions").addEventListener("change", (e) => { if (e.target.value) openStream(e.target.value); });
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-k]");
+  if (b && ws && ws.readyState === WebSocket.OPEN) ws.send(KEY_BYTES[b.dataset.k]);
+});
+
+let TOKEN = localStorage.getItem("mirror-token");
+function showLogin() {
+  localStorage.removeItem("mirror-token"); TOKEN = null;
+  $("login").classList.remove("hidden"); $("app").classList.add("hidden");
+}
+function hideLogin() { $("login").classList.add("hidden"); $("app").classList.remove("hidden"); }
+async function doLogin() {
+  const r = await fetch("/auth", { method: "POST", body: JSON.stringify({ password: $("password").value }) });
+  if (r.ok) {
+    const d = await r.json();
+    TOKEN = d.token;
+    localStorage.setItem("mirror-token", TOKEN);
+    hideLogin();
+    refreshSessions();
+  } else { $("login-err").textContent = "wrong password"; }
+}
+$("login-btn").addEventListener("click", doLogin);
+$("password").addEventListener("keydown", (e) => { if (e.key === "Enter") doLogin(); });
+
+(async function init() {
+  if (!TOKEN) return showLogin();
+  let r;
+  try { r = await fetch(`/sessions?token=${encodeURIComponent(TOKEN)}`); } catch { return showLogin(); }
+  if (r.status === 401) return showLogin();
+  hideLogin();
+  refreshSessions();
+})();
+</script>
+</body>
+</html>

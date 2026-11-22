@@ -1,0 +1,127 @@
+# Architecture — pi tmux mirror
+
+Date: 2026-11-21 (M1)
+
+## Top level
+
+```
+pi (tmux pane)  ←──tmux capture-pane polling──  bridge (node, HTTP+WS)  ←──WS + token──  browser (xterm.js)
+```
+
+Three parts, one machine, LAN only (reached through WireGuard/FritzBox tunnel; plain HTTP is intentional, no TLS).
+
+## Mirror mechanism (M1 reality, deviates from original plan)
+
+Original plan: bridge runs `tmux attach` inside its own PTY (node-pty).
+**Deviation, verified against the real environment:**
+- The test/production tmux build (3.8, nix) has **no control mode** (`attach-session` has no `-C`; usage: `[-dErx] [-c working-directory] [-f flags] [-t target-session]`) and attach requires a real TTY.
+- No native PTY available: agent/user shell has **no compiler toolchain** (no gcc/make/python3), so `node-pty` cannot build here and has no prebuilt binary for Node 26.
+
+Therefore the bridge **polls `tmux capture-pane -p -e -t <target>` every 150 ms** and diffs the screen against the previous frame, sending only changed lines as ANSI frames over the WebSocket:
+
+- Output frame for changed line *i*: `\x1b[{i+1};1H{line}\x1b[K`.
+- Screen size is authoritative: `display-message -p -t <target> '#{window_width}x#{window_height}'`, sent as `{"type":"size","cols","rows"}` when it changes.
+- Full fidelity for TUI apps (colors, cursor blocks, custom layouts) because tmux renders the pane exactly; the diff only optimizes bytes, never content.
+
+**Input**: browser keystrokes → WS → `tmux send-keys`:
+- Printable text: `send-keys -l <text>` (literal bytes, no interpretation).
+- `Esc` / `Ctrl+C` bytes are split out and sent as named keys `Escape` / `C-c` (tmux name resolution is locale-safe; raw bytes would be swallowed by `send-keys -l`).
+- Toolbar keys (Tab, Enter, arrows, Alt+Enter) are the usual terminal escape sequences, same routing.
+
+**Resize lock is inherent**: the bridge never attaches a client and never resizes anything. The pane keeps the desktop client's size; the web client renders at pane size (`term.resize(cols, rows)`). No SIGWINCH is possible. An "unlocked" web-driven resize would be `tmux resize-window -t <target> -x W -y H` — deliberately not built (would SIGWINCH the desktop pane; upgrade only on demand).
+
+Latency: full-screen repaint every 150 ms worst case; typical TUI change → next tick ≤150 ms. Acceptable for monitoring/steering pi sessions (user-accepted by design: mirror, not second keyboard).
+
+## Auth
+
+- `~/.pi/mirror/token` **is** the shared password (0600). The bridge reads it on every auth check, so changing the password = overwriting the file (no restart). File missing → random generated at start; file empty → auth disabled until set.
+- `POST /auth {password}` → `{token}` (token == the password; kept in browser localStorage).
+- `GET /sessions?token=`, `WS /stream?token=` — constant-ish compare against the secret.
+- Loopback-only REST (`POST/PATCH/DELETE /sessions…`) is how the pi extension talks to the bridge — no token needed locally.
+- Token in localStorage only, never in the URL path (WS query is fine; page URLs never carry it).
+
+## Registry (in-memory, bridge-side)
+
+```
+Map<id, { id, tmuxTarget, tmuxSocket, cwd, sessionFile, pid, shared, createdAt }>
+```
+
+- `tmuxTarget`: `session` or `session:window.pane` (tmux target syntax).
+- `tmuxSocket`: full socket **path** (from `$TMUX` in the pane, e.g. `/tmp/tmux-1000/default`) → bridge uses `tmux -S <path>`. `null` = default socket.
+- Lost on bridge restart; the pi extension re-registers on `session_start` (covers bridge-restart, pi-restart, resume, fork).
+- `shared` gates visibility in `GET /sessions` and the web switcher. The extension registers `shared:false` (explicit opt-in via `/mirror start`).
+- **Liveness sweep** (30 s): `has-session` every registered target; dead entries are dropped. This is what cleans up hard-killed panes (where pi's `session_shutdown` never fires) without a WS client probing.
+
+## Web UI (`bridge/web/index.html`)
+
+- xterm.js 5.3.0 from jsDelivr CDN (no bundler).
+- Login screen → token in localStorage → session switcher (`GET /sessions`, refresh 10 s) → WS stream.
+- Toolbar bytes: `Esc \x1b · Ctrl+C \x03 · Enter \r · Alt+↵ \x1b\r · Tab \t · arrows \x1b[A..C]`.
+- Scrollback 10000 in xterm.
+
+## Extension (`extensions/mirror.ts`, M3)
+
+Single plain-TS file, loaded by pi's jiti (no build step). Verified against pi v0.79.10 `dist/core/extensions/types.d.ts`.
+
+- `session_start` (all reasons): if `$TMUX` set → `POST /sessions` (127.0.0.1) with id `pi:%<pane>` (from `$TMUX_PANE`), pane target `%N`, `tmuxSocket` parsed from `$TMUX`, `cwd` (`ctx.cwd`), `sessionFile` (`ctx.sessionManager.getSessionFile()`), `shared:false`. Bridge down → retry ~30 s, then give up + one `ctx.ui.notify`.
+- `session_shutdown`: `DELETE /sessions/<id>`.
+- Non-tmux pi: no registration (handover flow instead).
+
+### Commands
+
+- `/mirror status` — works in tmux and non-tmux. Prints pane id, socket, bridge up/down, sharing state (via `GET /sessions/:id`), LAN URL. Token file state shown when missing.
+- `/mirror start` / `/mirror stop` — **ensure bridge** (see below) + `POST /sessions` upsert `shared:true|false` (upsert also re-registers after bridge restarts). Require tmux.
+- `/mirror password` — `ctx.ui.editor()` overlay (pi built-in editor; **deviation from plan**: not the system editor). Prefills current secret, submit writes `~/.pi/mirror/token` (0600), empty/unchanged submit → no write + "unchanged" notify. Bridge picks it up live (reads file per request).
+- `/mirror tmux` — non-tmux → confirm → `tmux [−S <pane socket>] new-session -d -s pi-mirror-<pid> -x 200 -y 50 "pi --session <file>"` → `ctx.waitForIdle()` → `ctx.shutdown()`. Ephemeral session (no file) → refuse. Confirm declined → spawned session auto-killed (Q5). Spawn uses the pane's own socket when `$TMUX` is set (custom-socket setups land on the right server).
+
+## Protocol (WS `/stream`)
+
+Server → client:
+- `{"type":"size","cols":N,"rows":N}` — on connect and on change.
+- ANSI diff frame (text frame, UTF-8).
+- `{"type":"closed","reason":"..."}` then close 1000 — tmux session/pane gone.
+
+Client → server:
+- raw UTF-8 text (typed characters; bridge routes `\x1b`/`\x03` to named keys).
+- `{"type":"key","key":"esc|cc|enter|tab"}` (toolbar; bridge maps to `send-keys Escape|C-c|Enter|Tab`).
+
+## Files
+
+```
+pi-tmux-mirror/
+├── package.json               manifest: {"pi":{"extensions":["./index.ts"]}}
+├── index.ts                   pi extension (M3/M4)
+└── bridge/
+    ├── server.mjs             single-file HTTP+WS server (deps: ws only)
+    └── web/index.html         mobile UI (xterm via CDN)
+```
+
+## Bridge lifecycle (owned by the extension)
+
+`/mirror start` starts the bridge if `/healthz` doesn't answer — the user never runs the bridge manually:
+
+- Spawn: `process.execPath` (the node running pi — no PATH guessing) + `<pi cwd>/bridge/server.mjs`, `detached` + `unref` (survives pane death), all output appended to `~/.pi/mirror/bridge.log`, pid in `~/.pi/mirror/bridge.pid`.
+- Wait up to 5 s for `/healthz`. Failure (e.g. `Cannot find package 'ws'`, server.mjs missing) → node's own error text is **already in `bridge.log`** (fd routing), plus a `[mirror]` marker line; the command notifies the user with the log path.
+- Bridge dir resolution (first match): `<pi cwd>/bridge/` → `bridge/` next to the extension file → `~/.pi/mirror/bridge/` (installed copy via `/mirror install [path]`, includes node_modules). So the extension is usable from any cwd after a one-time install.
+- The bridge is never killed by the extension (keeps running after the last pi exits; LAN listener behind the shared password is by design).
+- Token file, log, pid all under `~/.pi/mirror/`.
+
+## REST surface
+
+- `POST /auth {password}` → `{token}` (token == password; browser localStorage).
+- `GET /sessions?token=` — **shared-only** listing (web switcher).
+- `GET /healthz` — no auth (extension health check).
+- `GET /sessions/:id` — loopback, per-registration lookup (extension status; 404 if unknown).
+- `POST /sessions` / `PATCH /sessions/:id` / `DELETE /sessions/:id` — loopback only (extension).
+- `WS /stream?token=&session=` — screen stream + input.
+
+## Skipped (deliberate)
+
+TLS, multi-user, persistent registry, daemon/supervisor, bundler, framework (Express), QR rendering (URL printed as text), `node-pty`/attach-based streaming (no control mode + no toolchain), web-driven pane resize, multi-socket auto-discovery.
+
+## Risks / known limits
+
+- Plain HTTP inside the tunnel assumption (accepted, Q4): a bare untrusted LAN would leak the password.
+- 150 ms polling → up to 150 ms input/output latency; fine for mirror use.
+- `capture-pane -e` captures visible pane content; **scrollback of the pane is not mirrored** (the desktop pane keeps its own scrollback).
+- Two web clients on the same session both type (by design, tmux multi-client).
