@@ -5,9 +5,14 @@
 // This mirrors the pane 1:1 (full ANSI, colors, TUI, widgets) at the pane's real
 // size without attaching a second client: no PTY needed, no SIGWINCH, the
 // desktop pane is never resized or disturbed.
-// Input: forwarded via `tmux send-keys -l` (raw bytes, no interpretation) or
-// `send-keys <KEY>` for named keys (Esc/Ctrl/C-m/...). Esc/Ctrl go to named
-// keys because `send-keys -l` would swallow the raw byte 0x1b/0x03.
+// Input: WS frame kind is the protocol (no content sniffing) —
+//   text frame   = raw bytes typed by xterm (keyboard, paste)
+//   binary frame = a toolbar key object {"type":"key","key":"..."}
+// Raw bytes go through `tmux send-keys -l` — tmux 3.8 passes control
+// bytes (0x1b Esc, 0x03 C-c) through literally, so arrow-key CSI sequences
+// arrive intact and in order. Key objects go through named keys
+// (`send-keys <KEY>`). All sends on one connection are queued so frame
+// order never inverts.
 //
 // Endpoints:
 //   POST   /auth               {password} -> {token}        (any IP, shared password)
@@ -72,20 +77,16 @@ let nerdFontCache = { reg: null, bold: null };
 function findNerdFonts() {
   if (nerdFontCache.reg || nerdFontCache.bold) return nerdFontCache;
   const dir = path.dirname(fileURLToPath(import.meta.url));
-  for (const ext of ["woff2", "ttf"]) {
-    const reg = path.join(dir, `nerdfont.${ext}`);
-    const bold = path.join(dir, `nerdfont-bold.${ext}`);
-    if (fs.existsSync(reg)) nerdFontCache.reg = nerdFontCache.reg || reg;
-    if (fs.existsSync(bold)) nerdFontCache.bold = nerdFontCache.bold || bold;
-  }
+  // bundled WOFF2 only — the @font-face in index.html asks for /font.woff2
+  nerdFontCache.reg = path.join(dir, "nerdfont.woff2");
+  nerdFontCache.bold = path.join(dir, "nerdfont-bold.woff2");
   return nerdFontCache;
 }
 function serveFont(res, kind) {
-  const f = kind === "bold" ? findNerdFonts().bold : findNerdFonts().reg;
-  if (!f || !fs.existsSync(f)) { res.writeHead(404); res.end(); return; }
+  const f = kind === "bold" ? nerdFontCache.bold : nerdFontCache.reg;
+  if (!fs.existsSync(f)) { res.writeHead(404); res.end(); return; }
   const data = fs.readFileSync(f);
-  const ct = f.endsWith(".woff2") ? "font/woff2" : f.endsWith(".otf") ? "font/otf" : "font/ttf";
-  res.writeHead(200, { "content-type": ct, "content-length": data.length, "cache-control": "public, max-age=31536000, immutable" });
+  res.writeHead(200, { "content-type": "font/woff2", "content-length": data.length, "cache-control": "public, max-age=31536000, immutable" });
   res.end(data);
 }
 
@@ -133,6 +134,7 @@ function readBody(req) {
       data += c;
       if (data.length > 1e6) {
         reject(new Error("body too large"));
+        req.removeAllListeners("data");
         req.destroy();
       }
     });
@@ -178,6 +180,21 @@ const server = http.createServer(async (req, res) => {
     if (p === "/sessions" && req.method === "POST" && isLoopback(req)) {
       const body = JSON.parse(await readBody(req) || "{}");
       if (!body.id || !body.tmuxTarget) return sendJson(res, 400, { error: "id and tmuxTarget required" });
+      // tmuxSocket is passed to `tmux -S` as a socket path; a relative value
+      // would be resolved against the bridge CWD, letting a local process
+      // point the bridge at an unintended tmux server. Absolute or absent only.
+      if (body.tmuxSocket != null && (typeof body.tmuxSocket !== "string" || !path.isAbsolute(body.tmuxSocket)))
+        return sendJson(res, 400, { error: "tmuxSocket must be an absolute path" });
+      // A POST is a (re-)registration. `shared` is only set on FIRST
+      // registration; on re-registration (keep-alive / bridge-restart
+      // recovery) the existing flag is preserved — explicit share/unshare is
+      // PATCH-only (the extension re-POSTs every 60s; without this it would
+      // clobber a handover's shared:true).
+      // First registration is opt-in: shared only if explicitly true (the
+      // extension always sends the flag; omitting it used to default to
+      // shared, which auto-published any local registration).
+      const prev = registry.get(body.id);
+      const shared = prev ? prev.shared : body.shared === true;
       registry.set(body.id, {
         id: body.id,
         name: body.name || "",
@@ -186,8 +203,8 @@ const server = http.createServer(async (req, res) => {
         cwd: body.cwd || "",
         sessionFile: body.sessionFile || "",
         pid: body.pid || null,
-        shared: body.shared !== false,
-        createdAt: Date.now(),
+        shared,
+        createdAt: prev ? prev.createdAt : Date.now(),
       });
       sendJson(res, 200, { ok: true });
       return;
@@ -195,7 +212,11 @@ const server = http.createServer(async (req, res) => {
 
     const sessMatch = p.match(/^\/sessions\/([^/]+)$/);
     if (sessMatch) {
-      const id = decodeURIComponent(sessMatch[1]);
+      // ids contain raw `%N` pane ids (e.g. pi:%0) that may arrive unencoded; a
+      // lone `%0` is a malformed percent-escape and decodeURIComponent would throw
+      // URIError. Decode when well-formed, otherwise keep the raw segment.
+      let id = sessMatch[1];
+      try { id = decodeURIComponent(id); } catch { /* keep raw */ }
       if (req.method === "PATCH") {
         // loopback, or token-authenticated (web UI renames from the phone)
         const secret = currentSecret();
@@ -228,18 +249,16 @@ const server = http.createServer(async (req, res) => {
       const secret = currentSecret();
       const authed = isLoopback(req) || (secret && url.searchParams.get("token") === secret);
       if (!authed) return sendJson(res, 401, { error: "bad token" });
-      const closeId = decodeURIComponent(closeMatch[1]);
+      let closeId = closeMatch[1];
+      try { closeId = decodeURIComponent(closeId); } catch { /* keep raw */ }
       const s = registry.get(closeId);
       if (!s) return sendJson(res, 404, { error: "no such session" });
-      // resolve the pane to its session name, then kill that session
-      let sessName = "";
-      try {
-        const out = await tmuxExec(s, ["display-message", "-p", "-t", s.tmuxTarget, "#{session_name}"]);
-        sessName = (out || "").trim();
-      } catch {}
-      if (sessName) {
-        try { await tmuxExec(s, ["kill-session", "-t", sessName]); } catch {}
-      }
+      // kill only the registered pane — a tmux session can host panes that
+      // are NOT shared (other shells, other tools); kill-session would take
+      // those down with it. tmux closes the session automatically if this
+      // was the last pane. A pane that already died is not an error: the
+      // liveness sweep would have dropped it anyway.
+      try { await tmuxExec(s, ["kill-pane", "-t", s.tmuxTarget]); } catch {}
       registry.delete(closeId);
       sendJson(res, 200, { ok: true });
       return;
@@ -349,47 +368,41 @@ wss.on("connection", (ws, req) => {
     if (timer) clearInterval(timer);
   }
 
-  // input from browser: raw bytes OR {"type":"key","key":"esc|cc|enter|tab"}
-  ws.on("message", (msg) => {
+  // input from browser, two frame kinds (the WS protocol kind is the
+  // discriminator, so no content sniffing):
+  //   text frame   -> raw bytes typed by xterm (keyboard, paste)
+  //   binary frame -> a toolbar key object {"type":"key","key":"..."}
+  // Typed text can never be a binary frame, so `{"type":"key"}` typed by the
+  // user types verbatim instead of firing a key.
+  // Raw bytes go through `send-keys -l`, which tmux 3.8 delivers literally
+  // (0x1b/0x03 included) — a CSI sequence like \x1b[A lands coherent and in
+  // order. The queue serializes sends per connection so frame order never
+  // inverts (two execFile calls for one frame could otherwise race).
+  let sendQueue = Promise.resolve();
+  function enqueue(args) {
+    sendQueue = sendQueue.then(() => tmuxExec(s, args)).catch((e) =>
+      console.error(`[bridge] send-keys failed: ${e.message}`),
+    );
+  }
+  const NAMED = {
+    esc: "Escape", cc: "C-c", enter: "Enter", tab: "Tab",
+    altenter: "M-Enter", up: "Up", down: "Down", left: "Left", right: "Right",
+  };
+  ws.on("message", (msg, isBinary) => {
     if (closed) return;
-    const data = msg.toString();
-    if (data.startsWith("{")) {
+    if (isBinary) {
+      // toolbar key objects (JSON); the toolbar is the only binary sender,
+      // anything malformed is dropped (not typed)
       try {
-        const m = JSON.parse(data);
-        if (m.type === "key" && typeof m.key === "string") {
-          const NAMED = { esc: "Escape", cc: "C-c", enter: "Enter", tab: "Tab" };
-          if (NAMED[m.key]) {
-            sendNamed([NAMED[m.key]]);
-            return;
-          }
-        }
+        const m = JSON.parse(msg.toString());
+        if (m && m.type === "key" && typeof m.key === "string" && NAMED[m.key])
+          enqueue(["send-keys", "-t", s.tmuxTarget, NAMED[m.key]]);
       } catch {}
-    }
-    // route control bytes through named keys (send-keys -l would swallow them),
-    // everything else goes out as raw literal text
-    if (/[\x03\x1b]/.test(data)) {
-      let rest = "";
-      for (const ch of data) {
-        if (ch === "\x1b") sendNamed(["Escape"]);
-        else if (ch === "\x03") sendNamed(["C-c"]);
-        else rest += ch;
-      }
-      if (rest) sendRaw(rest);
       return;
     }
-    sendRaw(data);
+    // text frame: raw bytes, including 0x1b/0x03 and CSI sequences
+    enqueue(["send-keys", "-l", "-t", s.tmuxTarget, msg.toString()]);
   });
-
-  function sendRaw(text) {
-    tmuxExec(s, ["send-keys", "-l", "-t", s.tmuxTarget, text]).catch((e) =>
-      console.error(`[bridge] send-keys failed: ${e.message}`),
-    );
-  }
-  function sendNamed(keys) {
-    tmuxExec(s, ["send-keys", "-t", s.tmuxTarget, ...keys]).catch((e) =>
-      console.error(`[bridge] send-keys failed: ${e.message}`),
-    );
-  }
 
   ws.on("close", stop);
   ws.on("error", stop);

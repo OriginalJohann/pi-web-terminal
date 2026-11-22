@@ -1,0 +1,224 @@
+// Bridge integration test: real tmux (isolated socket) + real bridge (random port).
+// Run: npm test   (from this directory; requires tmux on PATH and a token in
+// ~/.pi/mirror/token for the WS parts — the bridge reads the SAME file, so
+// the user's real password authenticates the test bridge.)
+// Exit: 0 = pass, 1 = fail, 2 = environment (no tmux).
+
+import { spawn, execFile } from "node:child_process";
+import { promisify } from "node:util";
+import net from "node:net";
+import path from "node:path";
+import os from "node:os";
+import fs from "node:fs";
+import assert from "node:assert";
+import { fileURLToPath } from "node:url";
+import WebSocket from "ws";
+
+const execFileP = promisify(execFile);
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SERVER = path.join(HERE, "..", "server.mjs");
+const SOCK = `bridge-test-${process.pid}`;
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once("error", reject);
+    srv.listen({ port: 0, host: "127.0.0.1" }, () => {
+      const port = srv.address().port;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+const tmux = (bin, ...args) => execFileP(bin, ["-L", SOCK, ...args], { timeout: 10000 });
+// like tmux() but resolves to the exit code instead of rejecting (the tests
+// assert on "is the server/session still there?", which is a failed command)
+const tmuxAlive = async (bin, ...args) => {
+  try { await execFileP(bin, ["-L", SOCK, ...args], { timeout: 10000 }); return true; }
+  catch { return false; }
+};
+
+async function waitFor(fn, ms, what) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const v = await fn();
+    if (v) return v;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`timeout: ${what}`);
+}
+
+const httpJson = (port, method, p, body) =>
+  fetch(`http://127.0.0.1:${port}${p}`, {
+    method,
+    headers: body ? { "content-type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  }).then((r) => r.json().then((j) => ({ status: r.status, json: j })));
+
+// Connect a WS stream to `id`; resolve with a client whose .text() is the
+// accumulated frame content (frames carry cursor-move CSI codes, so compare
+// against raw substrings of what the pane echoes).
+function stream(port, token, id) {
+  const w = new WebSocket(`ws://127.0.0.1:${port}/stream?token=${token}&session=${encodeURIComponent(id)}`);
+  let buf = "";
+  let size = null;
+  let closedMsg = null;
+  const client = {
+    w,
+    text: () => buf,
+    size: () => size,
+    closed: () => closedMsg,
+  };
+  w.on("message", (d) => {
+    const s = d.toString();
+    if (s.startsWith("{")) {
+      const m = JSON.parse(s);
+      if (m.type === "size") size = m;
+      if (m.type === "closed") closedMsg = m.reason;
+      return;
+    }
+    buf += s;
+  });
+  return new Promise((resolve, reject) => {
+    w.on("open", () => resolve(client));
+    w.on("error", (e) => reject(new Error(`ws: ${e.message}`)));
+    setTimeout(() => reject(new Error("ws open timeout")), 5000);
+  });
+}
+
+async function main() {
+  try {
+    await execFileP("tmux", ["-V"]); // presence check only
+  } catch {
+    console.error("SKIP: tmux not on PATH");
+    process.exit(2);
+  }
+  const bin = "tmux";
+
+  const port = await freePort();
+  const bridgeProc = spawn(process.execPath, [SERVER], {
+    env: { ...process.env, MIRROR_PORT: String(port) },
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+  let up = false;
+  for (let i = 0; i < 50 && !up; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    up = (await fetch(`http://127.0.0.1:${port}/healthz`).catch(() => null))?.ok === true;
+  }
+  if (!up) throw new Error("bridge did not start");
+  console.error(`[test] bridge on :${port}`);
+
+  // one session, two panes running `cat` (every byte we send is echoed)
+  await tmux(bin, "new-session", "-d", "-s", "test", "-x", "80", "-y", "24", "cat");
+  await tmux(bin, "split-window", "-t", "test", "cat");
+  const panes = (await tmux(bin, "list-panes", "-t", "test", "-F", "#{pane_id}")).stdout.trim().split("\n");
+  assert(panes.length === 2, `expected 2 panes, got ${panes.length}`);
+  const [paneA, paneB] = panes;
+  const idA = `pi:${paneA}`, idB = `pi:${paneB}`;
+
+  // the test server is on a custom socket (-L <SOCK>); the bridge must be
+  // told its full path, exactly like the extension does from $TMUX.
+  const socketPath = `/tmp/tmux-${process.getuid()}/${SOCK}`;
+  const reg = (id, extra = {}) =>
+    httpJson(port, "POST", "/sessions", { id, tmuxTarget: id.slice(3), name: id, cwd: "/", tmuxSocket: socketPath, ...extra });
+
+  // ---- registration: shared flag preserved on re-POST, list is token-gated
+  await reg(idA);
+  await reg(idB, { shared: true });
+  const wrongTok = await httpJson(port, "GET", "/sessions?token=definitely-wrong");
+  assert(wrongTok.status === 401, "GET /sessions with wrong token must be 401");
+  const ra = await httpJson(port, "GET", `/sessions/${encodeURIComponent(idA)}`);
+  assert(ra.status === 200 && ra.json.shared === false, "A registered shared:false");
+  await reg(idA, { shared: false }); // re-POST must NOT flip B's shared:true
+  const rb = await httpJson(port, "GET", `/sessions/${encodeURIComponent(idB)}`);
+  assert(rb.status === 200 && rb.json.shared === true, "re-POST preserved shared:true");
+
+  // ---- tmuxSocket validation (audit finding 4)
+  const rel = await httpJson(port, "POST", "/sessions", { id: "pi:rel", tmuxTarget: paneA, tmuxSocket: "relative/path" });
+  assert(rel.status === 400, "relative tmuxSocket must be 400");
+  const abs = await httpJson(port, "POST", "/sessions", { id: "pi:abs", tmuxTarget: paneA, tmuxSocket: "/tmp/tmux-relay" });
+  assert(abs.status === 200, "absolute tmuxSocket must be accepted");
+  await httpJson(port, "DELETE", `/sessions/${encodeURIComponent("pi:abs")}`);
+
+  // ---- WS input path (needs the real token; the test bridge reads the same file)
+  let token = null;
+  try {
+    const t = fs.readFileSync(path.join(os.homedir(), ".pi", "mirror", "token"), "utf8").trim();
+    if (t.length >= 4) token = t;
+  } catch {}
+  if (!token) {
+    console.error("SKIP WS parts: no password in ~/.pi/mirror/token");
+    return;
+  }
+
+  const a = await stream(port, token, idA);
+  assert(await waitFor(() => a.size(), 3000, "size frame A"), "size frame");
+  // input roundtrip, in order
+  a.w.send("ECHO-ORDER-12345");
+  assert(await waitFor(() => a.text().includes("ECHO-ORDER-12345"), 3000, "input echo"), "input roundtrip");
+  // Esc byte: `cat` prints it as ^[
+  a.w.send("\x1b");
+  assert(await waitFor(() => a.text().includes("^["), 3000, "esc echo"), "Esc byte arrives");
+
+  const b = await stream(port, token, idB);
+  assert(await waitFor(() => b.size(), 3000, "size frame B"), "size frame B");
+  // toolbar arrow key: BINARY frame {type:"key",key:"up"} -> named Up ->
+  // cat echoes the CSI as ^[[A
+  b.w.send(Buffer.from(JSON.stringify({ type: "key", key: "up" })));
+  assert(await waitFor(() => b.text().includes("^[[A"), 3000, "arrow CSI"), "arrow key -> CSI bytes in order");
+  // the exact key-object string TYPED as a text frame must be typed
+  // verbatim, not consumed as a key (the frame kind is the discriminator)
+  b.w.send('{"type":"key","key":"tab"}');
+  assert(
+    await waitFor(() => b.text().includes('{"type":"key","key":"tab"}'), 3000, "typed key-object echo"),
+    "typed key-object string stays literal",
+  );
+  // paste: one 200-char frame. `cat` wraps it at the pane width and the diff
+  // frames carry cursor codes between lines, so assert (a) the trailing
+  // marker lands and (b) at least 200 'A's were echoed in total.
+  b.w.send("A".repeat(200) + "PASTE-END");
+  assert(await waitFor(() => b.text().includes("PASTE-END"), 3000, "paste end marker"), "paste arrives");
+  const echoed = (b.text().match(/A/g) || []).length;
+  assert(echoed >= 200, `expected >=200 A's echoed, got ${echoed}`);
+
+  // ---- close kills the PANE, not the session (audit finding 1).
+  // Both panes are still alive here: killing B must leave A (and the
+  // session) running.
+  const closeRes = await httpJson(port, "POST", `/sessions/${encodeURIComponent(idB)}/close?token=${token}`);
+  assert(closeRes.status === 200, "close ok");
+  await new Promise((r) => setTimeout(r, 500));
+  assert(await tmuxAlive(bin, "has-session", "-t", "test"), "session survives killing one pane");
+  const remaining = (await tmux(bin, "list-panes", "-t", "test", "-F", "#{pane_id}")).stdout.trim().split("\n").length;
+  assert(remaining === 1, `one pane should remain, got ${remaining}`);
+  const bGone = (await httpJson(port, "GET", `/sessions/${encodeURIComponent(idB)}`)).status === 404;
+  assert(bGone, "closed pane deregistered");
+
+  // C-c byte (after the close test, so A is the last live pane): `cat` dies
+  // on SIGINT, the stream reports closed
+  a.w.send("\x03");
+  assert(await waitFor(() => a.closed() !== null, 5000, "closed after C-c"), "C-c byte arrives (pane dies)");
+
+  // ---- liveness sweep drops the dead session (30 s interval).
+  // The server may already be gone (last pane died with C-c); kill-server
+  // is best-effort here.
+  await tmuxAlive(bin, "kill-server");
+  await waitFor(
+    async () => (await httpJson(port, "GET", `/sessions/${encodeURIComponent(idA)}`)).status === 404,
+    35000,
+    "liveness sweep",
+  );
+  console.error("[test] all assertions passed");
+  return bridgeProc;
+}
+
+let bridgeProc = null;
+try {
+  bridgeProc = await main();
+} catch (e) {
+  console.error(`FAIL: ${e.message}`);
+  process.exit(1);
+} finally {
+  try { bridgeProc?.kill(); } catch {}
+  try { await execFileP("tmux", ["-L", SOCK, "kill-server"], { timeout: 5000 }); } catch {}
+  process.exit(0);
+}

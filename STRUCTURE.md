@@ -20,7 +20,8 @@ pi-web-terminal/
     └── bridge/                   # single-file Node HTTP+WS bridge (dep: ws only)
         ├── package.json
         ├── server.mjs            # capture-pane polling, line-diff, /stream WS, REST registry
-        └── web/index.html        # xterm.js (CDN) mobile UI
+        ├── web/index.html        # xterm.js (CDN) mobile UI
+        └── test/bridge.test.mjs  # integration test (npm test; isolated tmux socket)
 ```
 
 Install: `cp -r pi-tmux-mirror ~/.pi/agent/extensions/` (pi discovers the dir via `package.json` → `pi.extensions`; no flags, no build).

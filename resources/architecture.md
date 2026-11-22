@@ -23,10 +23,10 @@ Therefore the bridge **polls `tmux capture-pane -p -e -t <target>` every 150 ms*
 - Screen size is authoritative: `display-message -p -t <target> '#{window_width}x#{window_height}'`, sent as `{"type":"size","cols","rows"}` when it changes.
 - Full fidelity for TUI apps (colors, cursor blocks, custom layouts) because tmux renders the pane exactly; the diff only optimizes bytes, never content.
 
-**Input**: browser keystrokes → WS → `tmux send-keys`:
-- Printable text: `send-keys -l <text>` (literal bytes, no interpretation).
-- `Esc` / `Ctrl+C` bytes are split out and sent as named keys `Escape` / `C-c` (tmux name resolution is locale-safe; raw bytes would be swallowed by `send-keys -l`).
-- Toolbar keys (Tab, Enter, arrows, Alt+Enter) are the usual terminal escape sequences, same routing.
+**Input**: WS frame kind is the protocol (no content sniffing, so typed text can never be mistaken for a control key):
+- text frame = raw bytes typed by xterm → `send-keys -l <bytes>` (tmux 3.8 passes control bytes 0x1b/0x03 literally, so CSI sequences like `\x1b[A` arrive intact and in order).
+- binary frame = toolbar key object `{"type":"key","key":"..."}` → named key `send-keys <KEY>` (`esc|cc|enter|tab|altenter|up|down|left|right` → `Escape|C-c|Enter|Tab|M-Enter|Up|Down|Left|Right`).
+- All sends on one connection are queued so frame order never inverts (two `send-keys` calls for one frame could otherwise race).
 
 **Resize lock is inherent**: the bridge never attaches a client and never resizes anything. The pane keeps the desktop client's size; the web client renders at pane size (`term.resize(cols, rows)`). No SIGWINCH is possible. An "unlocked" web-driven resize would be `tmux resize-window -t <target> -x W -y H` — deliberately not built (would SIGWINCH the desktop pane; upgrade only on demand).
 
@@ -47,7 +47,8 @@ Map<id, { id, tmuxTarget, tmuxSocket, cwd, sessionFile, pid, shared, createdAt }
 ```
 
 - `tmuxTarget`: `session` or `session:window.pane` (tmux target syntax).
-- `tmuxSocket`: full socket **path** (from `$TMUX` in the pane, e.g. `/tmp/tmux-1000/default`) → bridge uses `tmux -S <path>`. `null` = default socket.
+- `tmuxSocket`: full socket **path** (from `$TMUX` in the pane, e.g. `/tmp/tmux-1000/default`) → bridge uses `tmux -S <path>`. `null` = default socket. Must be an absolute path on POST (a relative path would be resolved against the bridge CWD, letting a local process point the bridge at an unintended tmux server).
+- First registration is opt-in: `shared` only if explicitly `true` (omitting it used to default to shared, auto-publishing any local registration). Re-POST preserves the existing flag.
 - Lost on bridge restart; the pi extension re-registers on `session_start` (covers bridge-restart, pi-restart, resume, fork).
 - `shared` gates visibility in `GET /sessions` and the web switcher. The extension registers `shared:false` (explicit opt-in via `/mirror start`).
 - **Liveness sweep** (30 s): `has-session` every registered target; dead entries are dropped. This is what cleans up hard-killed panes (where pi's `session_shutdown` never fires) without a WS client probing.
@@ -56,7 +57,7 @@ Map<id, { id, tmuxTarget, tmuxSocket, cwd, sessionFile, pid, shared, createdAt }
 
 - xterm.js 5.3.0 from jsDelivr CDN (no bundler).
 - Login screen → token in localStorage → session switcher (`GET /sessions`, refresh 10 s) → WS stream.
-- Toolbar bytes: `Esc \x1b · Ctrl+C \x03 · Enter \r · Alt+↵ \x1b\r · Tab \t · arrows \x1b[A..C]`.
+- Toolbar buttons send binary key objects `{"type":"key","key":"esc|cc|enter|tab|altenter|up|down|left|right"}`; keyboard input goes raw through `term.onData`.
 - Scrollback 10000 in xterm.
 
 ## Extension (`extensions/mirror.ts`, M3)
@@ -82,8 +83,8 @@ Server → client:
 - `{"type":"closed","reason":"..."}` then close 1000 — tmux session/pane gone.
 
 Client → server:
-- raw UTF-8 text (typed characters; bridge routes `\x1b`/`\x03` to named keys).
-- `{"type":"key","key":"esc|cc|enter|tab"}` (toolbar; bridge maps to `send-keys Escape|C-c|Enter|Tab`).
+- text frame: raw UTF-8 (typed characters, incl. `\x1b`/`\x03` and CSI sequences).
+- binary frame: `{"type":"key","key":"esc|cc|enter|tab|altenter|up|down|left|right"}` (toolbar).
 
 ## Files
 
@@ -93,7 +94,8 @@ pi-tmux-mirror/
 ├── index.ts                   pi extension (M3/M4)
 └── bridge/
     ├── server.mjs             single-file HTTP+WS server (deps: ws only)
-    └── web/index.html         mobile UI (xterm via CDN)
+    ├── web/index.html         mobile UI (xterm via CDN)
+    └── test/bridge.test.mjs   integration test (npm test; real tmux, isolated socket)
 ```
 
 ## Bridge lifecycle (owned by the extension)
@@ -113,6 +115,7 @@ pi-tmux-mirror/
 - `GET /healthz` — no auth (extension health check).
 - `GET /sessions/:id` — loopback, per-registration lookup (extension status; 404 if unknown).
 - `POST /sessions` / `PATCH /sessions/:id` / `DELETE /sessions/:id` — loopback only (extension).
+- `POST /sessions/:id/close` — token or loopback; kills the registered **pane** (`kill-pane`), not the session (a session can host unshared panes).
 - `WS /stream?token=&session=` — screen stream + input.
 
 ## Skipped (deliberate)

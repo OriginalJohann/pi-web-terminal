@@ -80,8 +80,9 @@
 // The bridge polls `tmux capture-pane` and sends {type:"size"} + ANSI diff frames;
 // the pane size always wins (that IS the resize lock — the bridge never resizes
 // the pane, the web client renders at pane size, no SIGWINCH).
-const KEY_BYTES = { esc: "\x1b", cc: "\x03", enter: "\r", altenter: "\x1b\r",
-                    tab: "\t", up: "\x1b[A", down: "\x1b[B", left: "\x1b[D", right: "\x1b[C" };
+// Toolbar keys go to the bridge as {"type":"key"} objects (named tmux keys).
+// Keyboard input goes raw through term.onData — the bridge routes \x1b/\x03
+// bytes via send-keys -l, which tmux 3.8 passes through literally.
 
 const $ = (id) => document.getElementById(id);
 // No FitAddon: the server owns the size ({type:"size"}), so xterm renders at
@@ -169,9 +170,12 @@ $("close").addEventListener("click", async () => {
 });
 setInterval(refreshSessions, 10000);
 $("sessions").addEventListener("change", (e) => { if (e.target.value) openStream(e.target.value); });
+// Binary frame = key object (the WS frame kind is the protocol; typed text
+// is always a text frame, so this can never be mistaken for typed input).
 document.addEventListener("click", (e) => {
   const b = e.target.closest("button[data-k]");
-  if (b && ws && ws.readyState === WebSocket.OPEN) ws.send(KEY_BYTES[b.dataset.k]);
+  if (b && ws && ws.readyState === WebSocket.OPEN)
+    ws.send(new TextEncoder().encode(JSON.stringify({ type: "key", key: b.dataset.k })));
 });
 
 let TOKEN = localStorage.getItem("mirror-token");

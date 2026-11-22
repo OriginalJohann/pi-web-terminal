@@ -57,8 +57,11 @@ function inTmux() {
 }
 
 // tmux resolution: MIRROR_TMUX env > PATH > Nix store (/nix/store/*tmux-*/bin/tmux).
-// NixOS users usually only have tmux in a nix-shell — no system PATH entry — so the
-// store fallback is essential for /mirror tmux and pane registration to work.
+// tmux resolution: MIRROR_TMUX env (set when launched from pi, or by the
+// bridge) or the PATH scan below. NO /nix/store scan here — the bridge
+// does the store scan + stale-path re-resolve (NixOS updates) and gets the
+// result back as MIRROR_TMUX (see ensureBridge); the extension only ever
+// runs tmux in the same environment pi started it in.
 let tmuxBinCache: string | null = null;
 function findTmuxBin(): string {
   if (tmuxBinCache) return tmuxBinCache;
@@ -69,14 +72,6 @@ function findTmuxBin(): string {
     const p = path.join(dir, "tmux");
     try { if (fs.existsSync(p)) return (tmuxBinCache = p); } catch {}
   }
-  // Nix store: any tmux derivation (store hash changes across NixOS updates → no cache)
-  try {
-    const dirs = fs.readdirSync("/nix/store").filter((n) => n.includes("-tmux-"));
-    for (const n of dirs.sort()) {
-      const p = path.join("/nix/store", n, "bin", "tmux");
-      if (fs.existsSync(p)) return (tmuxBinCache = p);
-    }
-  } catch {}
   return "tmux"; // last resort: let ENOENT surface with a clear hint below
 }
 
@@ -94,7 +89,7 @@ function tmuxExec(socketPath: string | null, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     const bin = findTmuxBin();
     execFile(bin, [...(socketPath ? ["-S", socketPath] : []), ...args], { timeout: 5000 }, (err, stdout, stderr) => {
-      if (err) reject(new Error(err && (err as any).code === "ENOENT" ? `tmux not found (tried ${bin}, PATH and /nix/store; set MIRROR_TMUX to override)` : stderr?.trim() || err.message));
+      if (err) reject(new Error(err && (err as any).code === "ENOENT" ? `tmux not found (tried ${bin} on PATH; set MIRROR_TMUX to the tmux binary, e.g. from a nix-shell)` : stderr?.trim() || err.message));
       else resolve(stdout);
     });
   });
@@ -162,7 +157,6 @@ async function tmuxWindowInfo(socketPath: string | null, target: string) {
 
 // -- Registration (session lifecycle) -----------------------------------
 
-let deregisterTimer: ReturnType<typeof setTimeout> | null = null;
 let giveUpNotified = false;
 
 function regId(): string | null {
@@ -170,19 +164,28 @@ function regId(): string | null {
   return paneTarget() ? `pi:${paneTarget()}` : null;
 }
 
+let deregisterTimer: ReturnType<typeof setTimeout> | null = null;
+let deregisterId: string | null = null;
+
 function scheduleDeregister() {
   // short delay so the pane id is still resolvable; the bridge also drops
-  // dead sessions on its own when capture-pane fails
+  // dead sessions on its own when capture-pane fails.
+  // The timer captures the id it was scheduled for: if session_start already
+  // re-registered a DIFFERENT pane (fork/resume switched panes), the DELETE
+  // would clobber the fresh registration — skip it in that case.
   if (deregisterTimer) return;
+  const id = regId();
+  deregisterId = id;
   deregisterTimer = setTimeout(async () => {
     deregisterTimer = null;
-    const id = regId();
-    if (!id) return;
-    try { await bridgeRequest("DELETE", `/sessions/${encodeURIComponent(id)}`); } catch {}
+    const current = regId();
+    if (!current || current !== deregisterId) return;
+    deregisterId = null;
+    try { await bridgeRequest("DELETE", `/sessions/${encodeURIComponent(current)}`); } catch {}
   }, 500);
 }
 
-async function registerWithBridge(sessionFile: string | undefined, cwd: string, retryLeftMs: number, ctx: any) {
+async function registerWithBridge(sessionFile: string | undefined, cwd: string, retryLeftMs: number, ctx: any, preserveShared = false) {
   if (!inTmux()) return;
   // display name: the tmux session name (unique per server, e.g. pi-mirror-23304);
   // fallback: pi session file basename when the session is ephemeral.
@@ -193,6 +196,13 @@ async function registerWithBridge(sessionFile: string | undefined, cwd: string, 
     name = (out || "").trim();
   } catch {}
   if (!name && sessionFile) name = path.basename(sessionFile);
+  // keep-alive re-registrations must NOT clobber the explicit shared flag set by
+  // `/mirror start` or a tmux handover — the POST is a full replace.
+  let shared = false;
+  if (preserveShared) {
+    const cur = await bridgeRequest("GET", `/sessions/${encodeURIComponent(regId()!)}`).catch(() => null);
+    shared = !!(cur?.json?.shared);
+  }
   try {
     const r = await bridgeRequest("POST", "/sessions", {
       id: regId(),
@@ -202,7 +212,7 @@ async function registerWithBridge(sessionFile: string | undefined, cwd: string, 
       cwd,
       sessionFile: sessionFile || "",
       pid: process.pid,
-      shared: false,
+      shared,
     });
     if (r.ok) return;
   } catch (e) {
@@ -242,16 +252,22 @@ async function passwordFileState(): Promise<string> {
 }
 
 export default function (pi: ExtensionAPI) {
+  // keepalive is per pi process: one pane, one timer. session_shutdown clears
+  // it, so a fork/resume that switches panes cannot leak the old interval.
   let keepAliveTimer: any = null;
   pi.on("session_start", (event: any, ctx: any) => {
     if (!inTmux()) return;
     const sessionFile = ctx.sessionManager?.getSessionFile?.() ?? undefined;
     giveUpNotified = false;
+    // A re-registration just happened for THIS pane — a pending deregister
+    // (from the shutdown half of a fork/resume) must not delete it.
+    if (deregisterTimer && regId() === deregisterId) { clearTimeout(deregisterTimer); deregisterTimer = null; deregisterId = null; }
     registerWithBridge(sessionFile, ctx.cwd, 30000, ctx);
     // self-healing: the bridge registry is in-memory (lost on bridge restart).
     // Idempotent re-register every 60s while this pi runs.
     if (!keepAliveTimer) {
-      keepAliveTimer = setInterval(() => registerWithBridge(sessionFile, ctx.cwd, 0, ctx), 60000);
+      // preserveShared=true: never flip an explicit shared:true back to false
+      keepAliveTimer = setInterval(() => registerWithBridge(sessionFile, ctx.cwd, 0, ctx, true), 60000);
       keepAliveTimer.unref?.();
     }
   });
@@ -360,13 +376,19 @@ export default function (pi: ExtensionAPI) {
         const newPane = (await tmuxExec(socket, ["list-panes", "-t", name, "-F", "#{pane_id}"]).catch(() => "")).trim().split("\n")[0] || "";
         if (newPane) {
           const newId = `pi:${newPane}`;
+          // The tmux-side pi registers itself asynchronously; its registration
+          // may land BEFORE this poll loop starts (then shared:false) or
+          // AFTER the bridge answers (then the GET misses it). So: PATCH
+          // shared:true on every poll tick (idempotent, 404-safe) and once
+          // more after the loop — a slow/late bridge still ends shared.
+          const share = () => bridgeRequest("PATCH", `/sessions/${encodeURIComponent(newId)}`, { shared: true }).catch(() => {});
           const t0 = Date.now();
           while (Date.now() - t0 < 25000) {
             const r = await bridgeRequest("GET", `/sessions/${encodeURIComponent(newId)}`).catch(() => null);
-            if (r?.ok) break; // registered
+            if (r?.ok) { await share(); break; }
             await new Promise((r) => setTimeout(r, 500));
           }
-          await bridgeRequest("PATCH", `/sessions/${encodeURIComponent(newId)}`, { shared: true }).catch(() => {});
+          await share();
         }
         // 4) hand over the URL — printed BEFORE shutdown, after it nothing is visible
         ui.notify(
