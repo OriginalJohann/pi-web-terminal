@@ -25,7 +25,10 @@
   button { cursor: pointer; }
   button:active { background: #24304a; }
   #close { color: #f87171; border-color: #4a2530; }
-  #term-wrap { flex: 1; min-height: 0; padding: 4px 2px; overflow: auto; }
+  /* Width is fit to the pane cols by auto-fitFont() (no horizontal scroll);
+     vertical keeps overflow:auto so a tall phone pane (e.g. 100 rows) can
+     scroll when it is taller than the viewport. */
+  #term-wrap { flex: 1; min-height: 0; padding: 4px 2px; overflow-x: hidden; overflow-y: auto; }
   #toolbar { display: flex; gap: 6px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
              background: #11151f; border-top: 1px solid #1e2533; }
   #toolbar button { flex: 1; max-width: 90px; padding: 10px 0; font-size: 13px; font-weight: 600; }
@@ -85,8 +88,11 @@
 // bytes via send-keys -l, which tmux 3.8 passes through literally.
 
 const $ = (id) => document.getElementById(id);
-// No FitAddon: the server owns the size ({type:"size"}), so xterm renders at
-// pane size (120x35) inside a scrollable wrapper; users pinch-zoom to read.
+// The server owns the size ({type:"size"}); xterm renders at pane cols x rows.
+// autoFitFont() scales fontSize so pane COLS fill the viewport width exactly ->
+// no horizontal scroll on a phone (the vertical overflow:auto keeps tall panes
+// scrollable). The server still drives term.resize(cols, rows); the font is a
+// purely client-side fit, recomputed on each size frame and on resize.
 let term = new Terminal({
   cursorBlink: false, cursorInactive: true, fontSize: 13, scrollback: 10000,
   scrollOnUserInput: true, allowProposedApi: true,
@@ -94,6 +100,53 @@ let term = new Terminal({
 });
 term.open($("term"));
 term.onData((d) => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(d); });
+
+// --- fit the font so `cols` fill the available width (no horizontal scroll) ---
+// currentCols is the pane width from the last {type:"size"} frame. fitFontTo()
+// is idempotent and cheap (no-ops unless the computed size changed), so it is
+// safe to run on every size frame (150 ms), on resize, and on font-load.
+let currentCols = 0;
+let charAspect = null; // measured: px-per-char per px-of-fontSize (font-specific)
+function measureAspect() {
+  // Width of 16 chars at 16px, in the exact terminal font -> aspect. Using the
+  // real font (not a 0.6 guess) makes the fit exact; the fallback stack gives a
+  // sane value before Nerd Mono finishes loading, and we re-fit on font load.
+  const probe = document.createElement("span");
+  probe.style.fontFamily = term.options.fontFamily;
+  probe.style.fontSize = "16px";
+  probe.style.position = "absolute";
+  probe.style.visibility = "hidden";
+  probe.style.whiteSpace = "pre";
+  probe.textContent = "0000000000000000";
+  document.body.appendChild(probe);
+  const w = probe.getBoundingClientRect().width;
+  probe.remove();
+  charAspect = w > 0 ? w / 256 : 0.6; // (w/16 chars/16px) = px-per-char per fontSize
+}
+function fitFontTo(cols) {
+  if (!cols || cols <= 0) return;
+  currentCols = cols;
+  const availW = $("term-wrap").clientWidth - 4; // 2px padding each side
+  if (availW <= 0) return;
+  if (!charAspect) measureAspect();
+  // cols * (aspect * fontSize) == availW  ->  fontSize = availW / cols / aspect.
+  // FLOOR to the 0.5px grid (never round up): rounding up would make the
+  // terminal wider than availW and re-introduce horizontal scroll. Clamped so a
+  // tiny pane or a huge desktop doesn't vanish or blow up.
+  const size = Math.floor(Math.max(4, Math.min(40, availW / cols / charAspect)) * 2) / 2;
+  if (size !== term.options.fontSize) term.options.fontSize = size;
+}
+// Re-fit when the viewport width changes (rotation, browser chrome, zoom).
+let fitRaf = null;
+window.addEventListener("resize", () => {
+  if (!currentCols || fitRaf) return;
+  fitRaf = requestAnimationFrame(() => { fitRaf = null; fitFontTo(currentCols); });
+});
+// The web font may load after the first size frame; re-measure + re-fit so the
+// fit is exact once Nerd Mono is actually rendering.
+if (document.fonts && document.fonts.ready) {
+  document.fonts.ready.then(() => { if (currentCols) fitFontTo(currentCols); }).catch(() => {});
+}
 
 let ws = null;
 let currentSession = null;
@@ -112,7 +165,7 @@ function openStream(id) {
     if (t === "string") {
       if (ev.data.startsWith("{")) {
         const m = JSON.parse(ev.data);
-        if (m.type === "size") { term.resize(m.cols, m.rows); return; }
+        if (m.type === "size") { term.resize(m.cols, m.rows); fitFontTo(m.cols); return; }
         if (m.type === "closed") { setStatus(m.reason || "closed", true); term.write(`\r\n\x1b[31m${m.reason || "closed"}\x1b[0m`); return; }
       }
       // otherwise: ANSI diff frame

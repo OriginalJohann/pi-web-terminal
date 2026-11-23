@@ -226,7 +226,9 @@ async function registerWithBridge(sessionFile: string | undefined, cwd: string, 
   }
 }
 
-// -- /mirror commands ---------------------------------------------------
+// -- /mirror-* commands ---------------------------------------------------
+// Each action is its own flat command (/mirror-status, /mirror-start, ...) —
+// the old single /mirror <sub> parser is gone.
 
 function lanUrl(): string {
   // best-effort LAN address from interfaces (first non-internal IPv4)
@@ -277,142 +279,22 @@ export default function (pi: ExtensionAPI) {
     scheduleDeregister();
   });
 
-  pi.registerCommand("mirror", {
-    description: "tmux mirror: status | start | stop | tmux | name | password | install",
-    handler: async (args: string, ctx: any) => {
-      const sub = (args || "status").trim().split(/\s+/)[0].toLowerCase();
+  // ---- /mirror-status ----------------------------------------------------
+  pi.registerCommand("mirror-status", {
+    description: "mirror status: tmux pane, bridge health, sharing, url, password",
+    handler: async (_args: string, ctx: any) => {
       const ui = ctx.ui;
-
-      if (sub === "name") {
-        if (!inTmux()) { ui.notify("/mirror: not inside tmux — nothing to rename", "error"); return; }
-        const newName = (args || "").trim().split(/\s+/).slice(1).join(" ").trim();
-        if (!newName) { ui.notify("usage: /mirror name <display name>", "error"); return; }
-        const r = await bridgeRequest("PATCH", `/sessions/${encodeURIComponent(regId()!)}`, { name: newName });
-        if (r.ok) ui.notify(`mirror: session renamed to \"${newName}\"`, "info");
-        else ui.notify("mirror: rename failed (bridge down or session not registered)", "error");
-        return;
-      }
-
-      if (sub === "password") {
-        // built-in editor: prefill current password, write back on confirm
-        let current = "";
-        try { current = fs.readFileSync(TOKEN_FILE, "utf8").replace(/\n$/, ""); } catch {}
-        const text = await ui.editor("mirror password (empty = keep, blank out to clear):", current);
-        if (text !== null && text !== undefined && text !== "") {
-          fs.mkdirSync(path.dirname(TOKEN_FILE), { recursive: true });
-          fs.writeFileSync(TOKEN_FILE, text + "\n", { mode: 0o600 });
-          ui.notify("mirror password updated (live — no bridge restart needed)", "info");
-        } else {
-          ui.notify("mirror password unchanged", "info");
-        }
-        return;
-      }
-
-      if (sub === "install") {
-        // source: explicit path arg (workspace or bridge dir), else auto-discovery
-        const arg = (args || "").trim().split(/\s+/).slice(1).join(" ").trim();
-        let src: string | null = null;
-        if (arg) {
-          const a = path.resolve(arg);
-          if (fs.existsSync(path.join(a, "bridge", "server.mjs"))) src = path.join(a, "bridge");
-          else if (fs.existsSync(path.join(a, "server.mjs"))) src = a;
-        } else {
-          src = findBridgeDir(ctx.cwd);
-        }
-        if (!src) { ui.notify("/mirror install: no bridge/ found (usage: /mirror install [workspace-or-bridge-dir])", "error"); return; }
-        if (src === INSTALLED_BRIDGE_DIR) { ui.notify("/mirror: already running from the installed copy", "info"); return; }
-        fs.cpSync(src, INSTALLED_BRIDGE_DIR, { recursive: true, force: true });
-        ui.notify(`mirror: bridge installed to ${INSTALLED_BRIDGE_DIR} (server.mjs, web/, node_modules/)`, "info");
-        return;
-      }
-
-      if (sub === "start" || sub === "stop") {
-        if (!inTmux()) { ui.notify("/mirror: not running inside tmux — nothing to share", "error"); return; }
-        const shared = sub === "start";
-        const up = await ensureBridge(ctx.cwd);
-        if (!up) { ui.notify(`/mirror: bridge could not be started — see ${BRIDGE_LOG}`, "error"); return; }
-        const r = await bridgeRequest("POST", "/sessions", {
-          id: regId()!,
-          tmuxTarget: paneTarget()!,
-          tmuxSocket: tmuxSocketPath(),
-          cwd: ctx.cwd,
-          sessionFile: ctx.sessionManager?.getSessionFile?.() ?? "",
-          pid: process.pid,
-          shared,
-        }).catch(() => null);
-        if (r?.ok) ui.notify(`mirroring ${shared ? "ON" : "OFF"} for ${regId()}`, "info");
-        else ui.notify(`/mirror: bridge not reachable — see ${BRIDGE_LOG}`, "error");
-        return;
-      }
-
-      if (sub === "tmux") {
-        if (inTmux()) { ui.notify("already inside tmux — nothing to migrate", "info"); return; }
-        const sessionFile = ctx.sessionManager?.getSessionFile?.();
-        if (!sessionFile) { ui.notify("no session file (ephemeral) — cannot hand over", "error"); return; }
-        // Q5: handover is atomic — if the user declines, kill the session we spawned
-        const ok = await ui.confirm(
-          "Exit this pi and hand over to tmux?",
-          "A tmux session resumes this session file in the background. The bridge + phone mirror (and the web URL) keep working — no tmux knowledge needed. Declining keeps this pi running.",
-        );
-        if (!ok) { ui.notify("handover declined — this pi keeps running", "info"); return; }
-
-        // 1) make sure the bridge is up (GUI users don't know how to run servers)
-        const up = await ensureBridge(ctx.cwd);
-        if (!up) ui.notify("bridge did not start — the mirror will be down until you run /mirror start somewhere; continuing anyway", "error");
-        // 2) spawn the tmux session (detached: survives this terminal closing)
-        const name = `pi-mirror-${process.pid}`;
-        const socket = tmuxSocketPath();
-        const spawnErr = await new Promise<string>((resolve) => {
-          execFile(findTmuxBin(), [...(socket ? ["-S", socket] : []), "new-session", "-d", "-s", name, "-x", "200", "-y", "50", `pi --session ${JSON.stringify(sessionFile)}`], { timeout: 10000 }, (err, _so, se) =>
-            resolve(err ? (err as any).code === "ENOENT" ? `tmux not found (tried ${findTmuxBin()}, PATH and /nix/store; set MIRROR_TMUX to override)` : se?.trim() || err.message : ""),
-          );
-        });
-        if (spawnErr) {
-          ui.notify(`tmux spawn failed: ${spawnErr}`, "error");
-          return;
-        }
-        // 3) find the new pane id, wait for the tmux pi to self-register, then SHARE it
-        //    (the phone list is shared-only — without this the user sees an empty phone).
-        const newPane = (await tmuxExec(socket, ["list-panes", "-t", name, "-F", "#{pane_id}"]).catch(() => "")).trim().split("\n")[0] || "";
-        if (newPane) {
-          const newId = `pi:${newPane}`;
-          // The tmux-side pi registers itself asynchronously; its registration
-          // may land BEFORE this poll loop starts (then shared:false) or
-          // AFTER the bridge answers (then the GET misses it). So: PATCH
-          // shared:true on every poll tick (idempotent, 404-safe) and once
-          // more after the loop — a slow/late bridge still ends shared.
-          const share = () => bridgeRequest("PATCH", `/sessions/${encodeURIComponent(newId)}`, { shared: true }).catch(() => {});
-          const t0 = Date.now();
-          while (Date.now() - t0 < 25000) {
-            const r = await bridgeRequest("GET", `/sessions/${encodeURIComponent(newId)}`).catch(() => null);
-            if (r?.ok) { await share(); break; }
-            await new Promise((r) => setTimeout(r, 500));
-          }
-          await share();
-        }
-        // 4) hand over the URL — printed BEFORE shutdown, after it nothing is visible
-        ui.notify(
-          `Handover complete — tmux session "${name}" runs in the background (survives this terminal).\nOpen ${lanUrl()} in any browser or on your phone to see it.\nThis pi now exits; the session is safe in tmux.\nAttach later with: ${findTmuxBin()} attach -t ${name}`,
-          "success",
-        );
-        await ctx.waitForIdle();
-        ctx.shutdown();
-        return;
-      }
-
-      // default: status
-      let state: string[] = [];
+      const state: string[] = [];
       if (inTmux()) {
         const socket = tmuxSocketPath();
         const info = await tmuxWindowInfo(socket, paneTarget()!);
         state.push(`tmux: ${paneTarget()} ${info ? `(${info})` : ""} socket=${socket}`);
         state.push(`registered: ${regId()}`);
       } else {
-        state.push("not in tmux — use /mirror tmux to hand over");
+        state.push("not in tmux — use /mirror-tmux to hand over");
       }
-      // bridge reachability + shared state of this session
       let bridgeUp = false;
-      let shared: boolean | null = null; // null = not registered / unknown
+      let shared: boolean | null = null;
       try {
         const h = await bridgeRequest("GET", "/healthz");
         bridgeUp = h.ok;
@@ -421,11 +303,219 @@ export default function (pi: ExtensionAPI) {
           shared = r.ok ? !!(r.json?.shared) : null;
         }
       } catch {}
-      state.push(bridgeUp ? "bridge: up" : "bridge: DOWN (/mirror start auto-starts it)");
+      state.push(bridgeUp ? "bridge: up" : "bridge: DOWN (/mirror-start auto-starts it)");
       if (inTmux()) state.push(`sharing: ${shared === null ? "not registered" : shared ? "ON" : "off"}`);
       state.push(`url: ${lanUrl()}`);
       state.push(`password: ${await passwordFileState()}`);
       ui.notify(state.join("\n"), "info");
+    },
+  });
+
+  // ---- /mirror-start -----------------------------------------------------
+  pi.registerCommand("mirror-start", {
+    description: "start mirroring THIS session (bridge auto-starts)",
+    handler: async (_args: string, ctx: any) => {
+      const ui = ctx.ui;
+      if (!inTmux()) { ui.notify("mirror: not running inside tmux — nothing to share", "error"); return; }
+      const up = await ensureBridge(ctx.cwd);
+      if (!up) { ui.notify(`mirror: bridge could not be started — see ${BRIDGE_LOG}`, "error"); return; }
+      const r = await bridgeRequest("POST", "/sessions", {
+        id: regId()!,
+        tmuxTarget: paneTarget()!,
+        tmuxSocket: tmuxSocketPath(),
+        cwd: ctx.cwd,
+        sessionFile: ctx.sessionManager?.getSessionFile?.() ?? "",
+        pid: process.pid,
+        shared: true,
+      }).catch(() => null);
+      if (r?.ok) ui.notify(`mirroring ON for ${regId()}`, "info");
+      else ui.notify(`mirror: bridge not reachable — see ${BRIDGE_LOG}`, "error");
+    },
+  });
+
+  // ---- /mirror-stop ------------------------------------------------------
+  pi.registerCommand("mirror-stop", {
+    description: "stop mirroring THIS session",
+    handler: async (_args: string, ctx: any) => {
+      const ui = ctx.ui;
+      if (!inTmux()) { ui.notify("mirror: not running inside tmux — nothing to share", "error"); return; }
+      const up = await ensureBridge(ctx.cwd);
+      if (!up) { ui.notify(`mirror: bridge could not be started — see ${BRIDGE_LOG}`, "error"); return; }
+      const r = await bridgeRequest("POST", "/sessions", {
+        id: regId()!,
+        tmuxTarget: paneTarget()!,
+        tmuxSocket: tmuxSocketPath(),
+        cwd: ctx.cwd,
+        sessionFile: ctx.sessionManager?.getSessionFile?.() ?? "",
+        pid: process.pid,
+        shared: false,
+      }).catch(() => null);
+      if (r?.ok) ui.notify(`mirroring OFF for ${regId()}`, "info");
+      else ui.notify(`mirror: bridge not reachable — see ${BRIDGE_LOG}`, "error");
+    },
+  });
+
+  // ---- /mirror-tmux ------------------------------------------------------
+  pi.registerCommand("mirror-tmux", {
+    description: "hand over THIS session into a background tmux session (then exit)",
+    handler: async (_args: string, ctx: any) => {
+      const ui = ctx.ui;
+      if (inTmux()) { ui.notify("already inside tmux — nothing to migrate", "info"); return; }
+      const sessionFile = ctx.sessionManager?.getSessionFile?.();
+      if (!sessionFile) { ui.notify("no session file (ephemeral) — cannot hand over", "error"); return; }
+      const ok = await ui.confirm(
+        "Exit this pi and hand over to tmux?",
+        "A tmux session resumes this session file in the background. The bridge + phone mirror (and the web URL) keep working — no tmux knowledge needed. Declining keeps this pi running.",
+      );
+      if (!ok) { ui.notify("handover declined — this pi keeps running", "info"); return; }
+      const up = await ensureBridge(ctx.cwd);
+      if (!up) ui.notify("bridge did not start — the mirror will be down until you run /mirror-start somewhere; continuing anyway", "error");
+      const name = `pi-mirror-${process.pid}`;
+      const socket = tmuxSocketPath();
+      const spawnErr = await new Promise<string>((resolve) => {
+        execFile(findTmuxBin(), [...(socket ? ["-S", socket] : []), "new-session", "-d", "-s", name, "-x", "200", "-y", "50", `pi --session ${JSON.stringify(sessionFile)}`], { timeout: 10000 }, (err, _so, se) =>
+          resolve(err ? (err as any).code === "ENOENT" ? `tmux not found (tried ${findTmuxBin()}, PATH and /nix/store; set MIRROR_TMUX to override)` : se?.trim() || err.message : ""),
+        );
+      });
+      if (spawnErr) { ui.notify(`tmux spawn failed: ${spawnErr}`, "error"); return; }
+      const newPane = (await tmuxExec(socket, ["list-panes", "-t", name, "-F", "#{pane_id}"]).catch(() => "")).trim().split("\n")[0] || "";
+      if (newPane) {
+        const newId = `pi:${newPane}`;
+        const share = () => bridgeRequest("PATCH", `/sessions/${encodeURIComponent(newId)}`, { shared: true }).catch(() => {});
+        const t0 = Date.now();
+        while (Date.now() - t0 < 25000) {
+          const r = await bridgeRequest("GET", `/sessions/${encodeURIComponent(newId)}`).catch(() => null);
+          if (r?.ok) { await share(); break; }
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        await share();
+      }
+      ui.notify(
+        `Handover complete — tmux session "${name}" runs in the background (survives this terminal).\nOpen ${lanUrl()} in any browser or on your phone to see it.\nThis pi now exits; the session is safe in tmux.\nAttach later with: ${findTmuxBin()} attach -t ${name}`,
+        "success",
+      );
+      await ctx.waitForIdle();
+      ctx.shutdown();
+    },
+  });
+
+  // ---- /mirror-phone [WxH] ----------------------------------------------
+  // C1: a dedicated phone-sized mirror — a NEW pi in a phone-shaped tmux
+  // session, driven from the phone (not your desktop pi). The web client
+  // auto-fits the font so the pane cols fill the viewport width (no
+  // horizontal scroll).
+  pi.registerCommand("mirror-phone", {
+    description: "spawn a phone-sized mirror (NEW pi in a fresh tmux session; works from a normal terminal too). /mirror-phone [WxH] (default 50x100)",
+    handler: async (args: string, ctx: any) => {
+      const ui = ctx.ui;
+      const rest = (args || "").trim();
+      const socket = tmuxSocketPath();
+      let cols = 50, rows = 100;
+      const m = rest.match(/^(\d{1,3})\s*[x×]\s*(\d{1,3})$/i);
+      if (m) { cols = Number(m[1]); rows = Number(m[2]); }
+      // Works from a normal (non-tmux) terminal too: it just spawns a fresh tmux
+      // session running a NEW pi for the phone — no hand-over, nothing to attach.
+      const up = await ensureBridge(ctx.cwd);
+      if (!up) { ui.notify(`/mirror-phone: bridge could not be started — see ${BRIDGE_LOG}`, "error"); return; }
+      const name = `pi-phone-${process.pid}-${Date.now() % 100000}`;
+      const spawnErr = await new Promise<string>((resolve) => {
+        execFile(
+          findTmuxBin(),
+          [...(socket ? ["-S", socket] : []), "new-session", "-d", "-s", name, "-x", String(cols), "-y", String(rows), "pi"],
+          { timeout: 10000 },
+          (err, _so, se) => resolve(err ? ((err as any).code === "ENOENT"
+            ? `tmux not found (set MIRROR_TMUX to the tmux binary)`
+            : se?.trim() || err.message) : ""),
+        );
+      });
+      if (spawnErr) { ui.notify(`/mirror-phone: tmux spawn failed: ${spawnErr}`, "error"); return; }
+      const newPane = (await tmuxExec(socket, ["list-panes", "-t", name, "-F", "#{pane_id}"]).catch(() => "")).trim().split("\n")[0] || "";
+      if (!newPane) { ui.notify(`/mirror-phone: session "${name}" has no pane (tmux error?)`, "error"); return; }
+      const newId = `pi:${newPane}`;
+      const share = () => bridgeRequest("PATCH", `/sessions/${encodeURIComponent(newId)}`, { shared: true }).catch(() => {});
+      const t0 = Date.now();
+      let registered = false;
+      while (Date.now() - t0 < 25000) {
+        const r = await bridgeRequest("GET", `/sessions/${encodeURIComponent(newId)}`).catch(() => null);
+        if (r?.ok) { registered = true; await share(); break; }
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      await share();
+      if (!registered) ui.notify(`/mirror-phone: spawned "${name}" but it did not register with the bridge yet (it will appear when pi starts)`, "error");
+      ui.notify(
+        `Phone mirror ready — tmux session "${name}" (${cols}x${rows}) runs a NEW pi for your phone.\n` +
+        `Open ${lanUrl()} on your phone; the font auto-fits the width (no horizontal scroll).\n` +
+        `Attach on this machine: ${findTmuxBin()} attach -t ${name}\n` +
+        `Stop it: /mirror-phone-stop`,
+        "success",
+      );
+    },
+  });
+
+  // ---- /mirror-phone-stop ------------------------------------------------
+  pi.registerCommand("mirror-phone-stop", {
+    description: "stop (kill) any phone mirror sessions this pi spawned",
+    handler: async (_args: string, ctx: any) => {
+      const ui = ctx.ui;
+      const socket = tmuxSocketPath();
+      const names = (await tmuxExec(socket, ["list-sessions", "-F", "#{session_name}"]).catch(() => ""))
+        .trim().split("\n").filter((n) => n.startsWith("pi-phone-"));
+      if (!names.length) { ui.notify("mirror-phone-stop: no phone session to stop", "info"); return; }
+      for (const n of names) await tmuxExec(socket, ["kill-session", "-t", n]).catch(() => {});
+      ui.notify(`mirror-phone-stop: stopped ${names.length} phone session(s)`, "info");
+    },
+  });
+
+  // ---- /mirror-name <display name> --------------------------------------
+  pi.registerCommand("mirror-name", {
+    description: "rename THIS session: /mirror-name <display name>",
+    handler: async (args: string, ctx: any) => {
+      const ui = ctx.ui;
+      if (!inTmux()) { ui.notify("mirror-name: not inside tmux — nothing to rename", "error"); return; }
+      const newName = (args || "").trim();
+      if (!newName) { ui.notify("usage: /mirror-name <display name>", "error"); return; }
+      const r = await bridgeRequest("PATCH", `/sessions/${encodeURIComponent(regId()!)}`, { name: newName });
+      if (r.ok) ui.notify(`mirror: session renamed to \"${newName}\"`, "info");
+      else ui.notify("mirror: rename failed (bridge down or session not registered)", "error");
+    },
+  });
+
+  // ---- /mirror-password --------------------------------------------------
+  pi.registerCommand("mirror-password", {
+    description: "set the mirror password (built-in editor)",
+    handler: async (_args: string, ctx: any) => {
+      const ui = ctx.ui;
+      let current = "";
+      try { current = fs.readFileSync(TOKEN_FILE, "utf8").replace(/\n$/, ""); } catch {}
+      const text = await ui.editor("mirror password (empty = keep, blank out to clear):", current);
+      if (text !== null && text !== undefined && text !== "") {
+        fs.mkdirSync(path.dirname(TOKEN_FILE), { recursive: true });
+        fs.writeFileSync(TOKEN_FILE, text + "\n", { mode: 0o600 });
+        ui.notify("mirror password updated (live — no bridge restart needed)", "info");
+      } else {
+        ui.notify("mirror password unchanged", "info");
+      }
+    },
+  });
+
+  // ---- /mirror-install ---------------------------------------------------
+  pi.registerCommand("mirror-install", {
+    description: "install the bridge to ~/.pi/mirror/bridge (survives the workspace moving)",
+    handler: async (args: string, ctx: any) => {
+      const ui = ctx.ui;
+      const arg = (args || "").trim();
+      let src: string | null = null;
+      if (arg) {
+        const a = path.resolve(arg);
+        if (fs.existsSync(path.join(a, "bridge", "server.mjs"))) src = path.join(a, "bridge");
+        else if (fs.existsSync(path.join(a, "server.mjs"))) src = a;
+      } else {
+        src = findBridgeDir(ctx.cwd);
+      }
+      if (!src) { ui.notify("/mirror-install: no bridge/ found (usage: /mirror-install [workspace-or-bridge-dir])", "error"); return; }
+      if (src === INSTALLED_BRIDGE_DIR) { ui.notify("mirror: already running from the installed copy", "info"); return; }
+      fs.cpSync(src, INSTALLED_BRIDGE_DIR, { recursive: true, force: true });
+      ui.notify(`mirror: bridge installed to ${INSTALLED_BRIDGE_DIR} (server.mjs, web/, node_modules/)`, "info");
     },
   });
 }

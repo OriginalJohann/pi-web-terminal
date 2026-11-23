@@ -83,8 +83,9 @@ function findNerdFonts() {
   return nerdFontCache;
 }
 function serveFont(res, kind) {
+  findNerdFonts();
   const f = kind === "bold" ? nerdFontCache.bold : nerdFontCache.reg;
-  if (!fs.existsSync(f)) { res.writeHead(404); res.end(); return; }
+  if (!f || !fs.existsSync(f)) { res.writeHead(404); res.end(); return; }
   const data = fs.readFileSync(f);
   res.writeHead(200, { "content-type": "font/woff2", "content-length": data.length, "cache-control": "public, max-age=31536000, immutable" });
   res.end(data);

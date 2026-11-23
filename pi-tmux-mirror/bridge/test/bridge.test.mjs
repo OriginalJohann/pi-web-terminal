@@ -181,6 +181,31 @@ async function main() {
   const echoed = (b.text().match(/A/g) || []).length;
   assert(echoed >= 200, `expected >=200 A's echoed, got ${echoed}`);
 
+  // ---- C1 phone-shaped session: the {type:"size"} frame must report the
+  // phone pane (cols:50 rows:100) and capture-pane must return lines capped at
+  // 50 cols — the exact contract the client auto-fit (web/index.html) relies on
+  // to size the font so the terminal fills the width with no horizontal scroll.
+  // (Separate tmux session "phone" so it doesn't disturb the "test" pane count
+  //  the close test below asserts on.)
+  await tmux(bin, "new-session", "-d", "-s", "phone", "-x", "50", "-y", "100", "cat");
+  const phonePanes = (await tmux(bin, "list-panes", "-t", "phone", "-F", "#{pane_id}")).stdout.trim().split("\n");
+  const phonePane = phonePanes[0];
+  const idPhone = `pi:${phonePane}`;
+  await httpJson(port, "POST", "/sessions", {
+    id: idPhone, tmuxTarget: phonePane, name: "phone", cwd: "/", tmuxSocket: socketPath, shared: true,
+  });
+  const ph = await stream(port, token, idPhone);
+  assert(await waitFor(() => ph.size(), 3000, "size frame phone"), "phone size frame");
+  assert(ph.size().cols === 50 && ph.size().rows === 100,
+    `phone pane must be 50x100, got ${ph.size().cols}x${ph.size().rows}`);
+  // capture-pane of a 50-col pane is capped at 50 chars/line; the auto-fit
+  // trusts this cap (it renders exactly `cols` columns, so width always fits).
+  const cap = (await tmux(bin, "capture-pane", "-p", "-t", phonePane)).stdout;
+  const capMax = Math.max(0, ...cap.replace(/\n+$/, "").split("\n").map((l) => l.length));
+  assert(capMax <= 50, `capture-pane must cap at 50 cols, got max line ${capMax}`);
+  ph.w.close();
+  await tmuxAlive(bin, "kill-session", "-t", "phone");
+
   // ---- close kills the PANE, not the session (audit finding 1).
   // Both panes are still alive here: killing B must leave A (and the
   // session) running.
