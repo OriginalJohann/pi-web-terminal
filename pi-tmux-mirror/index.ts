@@ -72,6 +72,17 @@ function findTmuxBin(): string {
     const p = path.join(dir, "tmux");
     try { if (fs.existsSync(p)) return (tmuxBinCache = p); } catch {}
   }
+  // NixOS fallback (same scan as the bridge): tmux may only exist in the Nix
+  // store when pi runs outside a nix-shell — the extension runs tmux itself
+  // (registration, /mirror-phone, …) so it needs the same resolution the bridge
+  // has, not just MIRROR_TMUX.
+  try {
+    const dirs = fs.readdirSync("/nix/store").filter((n) => n.includes("-tmux-"));
+    for (const n of dirs.sort()) {
+      const p = path.join("/nix/store", n, "bin", "tmux");
+      if (fs.existsSync(p)) return (tmuxBinCache = p);
+    }
+  } catch {}
   return "tmux"; // last resort: let ENOENT surface with a clear hint below
 }
 
@@ -214,14 +225,17 @@ async function registerWithBridge(sessionFile: string | undefined, cwd: string, 
       pid: process.pid,
       shared,
     });
-    if (r.ok) return;
+    // HTTP failure (bridge up, but rejected the registration — e.g. 400/500):
+    // same retry/notify path as a network error, otherwise a broken $TMUX format
+    // would fail every 60 s keep-alive with no visible trace at all.
+    if (!r.ok) throw new Error(`POST /sessions failed with HTTP ${r.status}`);
   } catch (e) {
-    // bridge down — retry for 30s, then give up (notify once)
+    // bridge down or HTTP failure — retry for 30s, then give up (notify once)
     if (retryLeftMs > 0) {
       setTimeout(() => registerWithBridge(sessionFile, cwd, retryLeftMs - 1000, ctx), 1000);
     } else if (!giveUpNotified) {
       giveUpNotified = true;
-      ctx?.ui?.notify?.("mirror: bridge not reachable — giving up registration (/mirror start auto-starts it)", "error");
+      ctx?.ui?.notify?.(`mirror: registration failed — giving up (${String((e as Error)?.message ?? e)}; /mirror start auto-retries)`, "error");
     }
   }
 }
@@ -385,10 +399,9 @@ export default function (pi: ExtensionAPI) {
         const t0 = Date.now();
         while (Date.now() - t0 < 25000) {
           const r = await bridgeRequest("GET", `/sessions/${encodeURIComponent(newId)}`).catch(() => null);
-          if (r?.ok) { await share(); break; }
+          if (r?.ok) { await share(); break; } // share exactly once: on discovery
           await new Promise((r) => setTimeout(r, 500));
         }
-        await share();
       }
       ui.notify(
         `Handover complete — tmux session "${name}" runs in the background (survives this terminal).\nOpen ${lanUrl()} in any browser or on your phone to see it.\nThis pi now exits; the session is safe in tmux.\nAttach later with: ${findTmuxBin()} attach -t ${name}`,
@@ -400,12 +413,12 @@ export default function (pi: ExtensionAPI) {
   });
 
   // ---- /mirror-phone [WxH] ----------------------------------------------
-  // C1: a dedicated phone-sized mirror — a NEW pi in a phone-shaped tmux
+  // C1: a dedicated phone-sized mirror — pi FORKED from this session in a phone-shaped tmux
   // session, driven from the phone (not your desktop pi). The web client
   // auto-fits the font so the pane cols fill the viewport width (no
   // horizontal scroll).
   pi.registerCommand("mirror-phone", {
-    description: "spawn a phone-sized mirror (NEW pi in a fresh tmux session; works from a normal terminal too). /mirror-phone [WxH] (default 50x100)",
+    description: "spawn a phone-sized mirror (pi forked from this session's file in a fresh tmux session; works from a normal terminal too). /mirror-phone [WxH] (default 50x100)",
     handler: async (args: string, ctx: any) => {
       const ui = ctx.ui;
       const rest = (args || "").trim();
@@ -413,15 +426,22 @@ export default function (pi: ExtensionAPI) {
       let cols = 50, rows = 100;
       const m = rest.match(/^(\d{1,3})\s*[x×]\s*(\d{1,3})$/i);
       if (m) { cols = Number(m[1]); rows = Number(m[2]); }
-      // Works from a normal (non-tmux) terminal too: it just spawns a fresh tmux
-      // session running a NEW pi for the phone — no hand-over, nothing to attach.
+      // Works from a normal (non-tmux) terminal too: it spawns a fresh tmux session
+      // running pi forked from this session's file — no hand-over, nothing to attach.
       const up = await ensureBridge(ctx.cwd);
       if (!up) { ui.notify(`/mirror-phone: bridge could not be started — see ${BRIDGE_LOG}`, "error"); return; }
       const name = `pi-phone-${process.pid}-${Date.now() % 100000}`;
+      // The phone pane opens THIS session's conversation, not a blank pi:
+      // `pi --fork <file>` loads the session file of the pi that ran this
+      // command and continues it in the phone pane. Fork (not --session)
+      // because this pi stays alive — two live pi processes must not append
+      // to one session file. Ephemeral/missing file -> fresh pi (fallback).
+      const sessionFile: string | null | undefined = ctx.sessionManager?.getSessionFile?.();
+      const cmd = sessionFile ? `pi --fork ${JSON.stringify(sessionFile)}` : "pi"; // same quoting convention as /mirror-tmux
       const spawnErr = await new Promise<string>((resolve) => {
         execFile(
           findTmuxBin(),
-          [...(socket ? ["-S", socket] : []), "new-session", "-d", "-s", name, "-x", String(cols), "-y", String(rows), "pi"],
+          [...(socket ? ["-S", socket] : []), "new-session", "-d", "-s", name, "-x", String(cols), "-y", String(rows), cmd],
           { timeout: 10000 },
           (err, _so, se) => resolve(err ? ((err as any).code === "ENOENT"
             ? `tmux not found (set MIRROR_TMUX to the tmux binary)`
@@ -437,13 +457,13 @@ export default function (pi: ExtensionAPI) {
       let registered = false;
       while (Date.now() - t0 < 25000) {
         const r = await bridgeRequest("GET", `/sessions/${encodeURIComponent(newId)}`).catch(() => null);
-        if (r?.ok) { registered = true; await share(); break; }
+        if (r?.ok) { registered = true; await share(); break; } // share exactly once: on discovery
         await new Promise((r) => setTimeout(r, 500));
       }
-      await share();
       if (!registered) ui.notify(`/mirror-phone: spawned "${name}" but it did not register with the bridge yet (it will appear when pi starts)`, "error");
+      if (!sessionFile) ui.notify(`/mirror-phone: no session file to fork (ephemeral?) — the phone pane started a fresh pi`, "info");
       ui.notify(
-        `Phone mirror ready — tmux session "${name}" (${cols}x${rows}) runs a NEW pi for your phone.\n` +
+        `Phone mirror ready — tmux session "${name}" (${cols}x${rows}) runs pi ${sessionFile ? `forked from ${sessionFile}` : "(fresh)"} for your phone.\n` +
         `Open ${lanUrl()} on your phone; the font auto-fits the width (no horizontal scroll).\n` +
         `Attach on this machine: ${findTmuxBin()} attach -t ${name}\n` +
         `Stop it: /mirror-phone-stop`,
@@ -458,9 +478,15 @@ export default function (pi: ExtensionAPI) {
     handler: async (_args: string, ctx: any) => {
       const ui = ctx.ui;
       const socket = tmuxSocketPath();
+      // Exclude THIS pi's own session: running this from inside a phone mirror
+      // (e.g. attached on the desktop) must not kill pi's own pane mid-command.
+      let ownSession: string | null = null;
+      if (inTmux()) {
+        ownSession = ((await tmuxExec(socket, ["display-message", "-p", "-t", paneTarget()!, "#{session_name}"]).catch(() => "")).trim()) || null;
+      }
       const names = (await tmuxExec(socket, ["list-sessions", "-F", "#{session_name}"]).catch(() => ""))
-        .trim().split("\n").filter((n) => n.startsWith("pi-phone-"));
-      if (!names.length) { ui.notify("mirror-phone-stop: no phone session to stop", "info"); return; }
+        .trim().split("\n").filter((n) => n.startsWith("pi-phone-") && n !== ownSession);
+      if (!names.length) { ui.notify("mirror-phone-stop: no phone session to stop (own session excluded)", "info"); return; }
       for (const n of names) await tmuxExec(socket, ["kill-session", "-t", n]).catch(() => {});
       ui.notify(`mirror-phone-stop: stopped ${names.length} phone session(s)`, "info");
     },

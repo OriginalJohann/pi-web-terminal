@@ -8,20 +8,23 @@ pi-web-terminal/
 ├── INSTRUCTIONS.md               # product requirements (user-authored)
 ├── STRUCTURE.md                  # this file
 ├── README.md                     # project overview + setup (Nix & non-Nix)
-├── plans/
-│   └── tmux_mirror_2026-11-21_16-28.md   # plan (M0–M6 + handoff M7)
+├── plans/                        # one file per task, timestamped snake_case (AGENTS rule)
 ├── resources/
 │   └── architecture.md           # architecture & protocol notes
 ├── shells/
 │   └── tmux_mirror_shell.nix     # nix-shell: tmux + nodejs_latest (test env)
+├── .pi/remote-pi/config.json     # pi remote config (tracked, machine-local artifact)
 └── pi-tmux-mirror/               # THE extension package (pi package layout, cf. pi-blackhole)
     ├── package.json              # name: pi-tmux-mirror, "pi": {"extensions": ["./index.ts"]}
-    ├── index.ts                  # pi extension: registration, /mirror, auto-starts bridge
+    ├── index.ts                  # pi extension: registration, /mirror-*, auto-starts bridge
     └── bridge/                   # single-file Node HTTP+WS bridge (dep: ws only)
-        ├── package.json
+        ├── package.json          # node >=26, "test" script
+        ├── nerdfont.woff2 / nerdfont-bold.woff2   # bundled Nerd Font (pi TUI glyphs, no system fonts)
         ├── server.mjs            # capture-pane polling, line-diff, /stream WS, REST registry
-        ├── web/index.html        # xterm.js (CDN) mobile UI
-        └── test/bridge.test.mjs  # integration test (npm test; isolated tmux socket)
+        ├── web/
+        │   ├── index.html        # mobile UI (composer = only writing input; read-only xterm)
+        │   ├── xterm.js / xterm.css   # vendored xterm 5.3.0 (no CDN — LAN-only product)
+        └── test/bridge.test.mjs  # integration test (npm test; isolated tmux socket, throwaway token)
 ```
 
 Install: `cp -r pi-tmux-mirror ~/.pi/agent/extensions/` (pi discovers the dir via `package.json` → `pi.extensions`; no flags, no build).
@@ -29,6 +32,7 @@ Install: `cp -r pi-tmux-mirror ~/.pi/agent/extensions/` (pi discovers the dir vi
 ## Conventions
 - Node ≥ 26, ESM (`.mjs`). No build step: pi (jiti) loads `index.ts` directly.
 - Bridge port `30840` (override: `MIRROR_PORT`), plain HTTP inside the FritzBox/WireGuard setup (no TLS).
-- State: `~/.pi/mirror/` (token, bridge.log, bridge.pid; `/mirror install` copy in `bridge/`).
+- State: `~/.pi/mirror/` (token, bridge.log, bridge.pid; `/mirror-install` copy in `bridge/`).
+- Commands are flat (`/mirror-status`, …) — pi registers one command per string, no subcommands.
 - All automated tmux tests use an isolated socket, never the user's real tmux server.
 - Docs in English.

@@ -96,8 +96,14 @@ async function main() {
   const bin = "tmux";
 
   const port = await freePort();
+  // Throwaway token: the test bridge reads it via MIRROR_TOKEN_FILE, so the WS
+  // input path is tested WITHOUT (and independent of) the user's real
+  // ~/.pi/mirror/token — fresh machines and CI run it for real, not skipped.
+  token = Array.from({ length: 16 }, () => "abcdefghijklmnopqrstuvwxyz0123456789"[Math.floor(Math.random() * 36)]).join("");
+  tokenFile = path.join(os.tmpdir(), `mirror-test-token-${process.pid}`);
+  fs.writeFileSync(tokenFile, token + "\n", { mode: 0o600 });
   const bridgeProc = spawn(process.execPath, [SERVER], {
-    env: { ...process.env, MIRROR_PORT: String(port) },
+    env: { ...process.env, MIRROR_PORT: String(port), MIRROR_TOKEN_FILE: tokenFile },
     stdio: ["ignore", "inherit", "inherit"],
   });
   let up = false;
@@ -140,17 +146,7 @@ async function main() {
   assert(abs.status === 200, "absolute tmuxSocket must be accepted");
   await httpJson(port, "DELETE", `/sessions/${encodeURIComponent("pi:abs")}`);
 
-  // ---- WS input path (needs the real token; the test bridge reads the same file)
-  let token = null;
-  try {
-    const t = fs.readFileSync(path.join(os.homedir(), ".pi", "mirror", "token"), "utf8").trim();
-    if (t.length >= 4) token = t;
-  } catch {}
-  if (!token) {
-    console.error("SKIP WS parts: no password in ~/.pi/mirror/token");
-    return;
-  }
-
+  // ---- WS input path (token from the throwaway file above — always runs)
   const a = await stream(port, token, idA);
   assert(await waitFor(() => a.size(), 3000, "size frame A"), "size frame");
   // input roundtrip, in order
@@ -237,6 +233,8 @@ async function main() {
 }
 
 let bridgeProc = null;
+let token = null;
+let tokenFile = null;
 try {
   bridgeProc = await main();
 } catch (e) {
@@ -245,5 +243,6 @@ try {
 } finally {
   try { bridgeProc?.kill(); } catch {}
   try { await execFileP("tmux", ["-L", SOCK, "kill-server"], { timeout: 5000 }); } catch {}
+  try { fs.unlinkSync(tokenFile); } catch {}
   process.exit(0);
 }

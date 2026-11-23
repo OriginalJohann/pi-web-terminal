@@ -7,7 +7,7 @@
 <!-- Favicon: inline SVG matching the app (dark tile, terminal-green π, mirror
      arrow). Data URI so no separate file is needed and no placeholder shows. -->
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230b0e14'/%3E%3Crect x='5' y='5' width='54' height='54' rx='9' fill='%2311151f' stroke='%231e2533'/%3E%3Cg fill='none' stroke='%2322c55e' stroke-width='4.5' stroke-linecap='round'%3E%3Cpath d='M25 19v2'/%3E%3Cpath d='M18 23h28'/%3E%3Cpath d='M27 23v20'/%3E%3Cpath d='M41 23v18q0 4 5 3'/%3E%3C/g%3E%3Cg fill='none' stroke='%23e2e8f0' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 50h20m0 0l-5-4m5 4l-5 4'/%3E%3Cpath d='M43 56H23m0 0l5-4m-5 4l5 4'/%3E%3C/g%3E%3C/svg%3E">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css">
+<link rel="stylesheet" href="./xterm.css">
 <style>
   /* Nerd Font (JetBrains Mono + icons) served by the bridge from the local
      Nix store — required for pi's TUI icon glyphs (no tofu boxes). */
@@ -91,7 +91,7 @@
   </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.js"></script>
+<script src="./xterm.js"></script>
 <script>
 // Terminal mirror UI.
 // The bridge polls `tmux capture-pane` and sends {type:"size"} + ANSI diff frames;
@@ -141,10 +141,12 @@ term.element.addEventListener("focusin", (e) => {
 // submit — the prompt lands in pi's input AND is submitted in one step.
 let composer = $("composer");
 function sendComposer() {
+  // Check the socket BEFORE touching the field: on a closed ws the bytes would
+  // go nowhere and we must not eat the user's typed text with a premature clear.
   const text = composer.value;
+  if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
   composer.value = "";
   composer.style.height = ""; // reset auto-grow for next time
-  if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
   const lines = text.split("\n");
   lines.forEach((line, i) => {
     if (line) ws.send(line); // raw text frame -> tmux send-keys -l (literal bytes)
@@ -206,16 +208,22 @@ if (document.fonts && document.fonts.ready) {
 
 let ws = null;
 let currentSession = null;
+// Auto-reconnect after a network drop (Wi-Fi switch, tunnel hiccup): retry the
+// same session with backoff until it comes back or 5 attempts are exhausted.
+// Intentional closes (session switch, refresh, ✕, login) are marked via
+// ws.onclose = null BEFORE close(), so they never trigger a reconnect.
+let reconnectTimer = null, reconnectAttempts = 0;
 
 function setStatus(t, bad) { $("status").textContent = t; $("status").className = bad ? "bad" : ""; }
 
 function openStream(id) {
-  if (ws) { try { ws.close(); } catch {} ws = null; }
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  if (ws) { ws.onclose = null; ws.onerror = null; try { ws.close(); } catch {} ws = null; }
   currentSession = id;
   term.reset();
   const proto = location.protocol === "https:" ? "wss" : "ws";
   ws = new WebSocket(`${proto}://${location.host}/stream?token=${encodeURIComponent(TOKEN)}&session=${encodeURIComponent(id)}`);
-  ws.onopen = () => setStatus("connected");
+  ws.onopen = () => { reconnectAttempts = 0; setStatus("connected"); };
   ws.onmessage = (ev) => {
     const t = typeof ev.data;
     if (t === "string") {
@@ -228,7 +236,15 @@ function openStream(id) {
       term.write(ev.data);
     }
   };
-  ws.onclose = (e) => { setStatus(e.reason || "disconnected", true); ws = null; };
+  ws.onclose = (e) => {
+    if (!ws) return; ws = null;
+    if (currentSession !== id) return; // superseded by a manual switch
+    if (reconnectAttempts >= 5) { setStatus("reconnect failed — tap ⟳", true); return; }
+    const delay = Math.min(30000, 2000 * Math.pow(2, reconnectAttempts));
+    reconnectAttempts++;
+    setStatus(`disconnected — retry ${reconnectAttempts}/5`);
+    reconnectTimer = setTimeout(() => openStream(id), delay);
+  };
   ws.onerror = () => setStatus("error", true);
 }
 

@@ -36,7 +36,9 @@ import { WebSocketServer, WebSocket } from "ws";
 
 // Port must be in networking.firewall.allowedTCPPorts on the NixOS host.
 const PORT = Number(process.env.MIRROR_PORT || 30840);
-const TOKEN_FILE = path.join(os.homedir(), ".pi", "mirror", "token");
+// MIRROR_TOKEN_FILE override lets tests run against a throwaway token; the
+// default is the real shared-password file (~/.pi/mirror/token).
+const TOKEN_FILE = process.env.MIRROR_TOKEN_FILE || path.join(os.homedir(), ".pi", "mirror", "token");
 const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "web");
 const CAPTURE_INTERVAL_MS = 150;
 
@@ -272,9 +274,11 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // health check: no auth — used by the pi extension (/mirror status)
+    // health check: no auth — used by the pi extension (/mirror status).
+    // dir = which copy of the bridge is serving (workspace vs extension dir
+    // vs install dir) — answers "is this old code?" without a restart.
     if (req.method === "GET" && p === "/healthz") {
-      sendJson(res, 200, { ok: true });
+      sendJson(res, 200, { ok: true, dir: path.dirname(fileURLToPath(import.meta.url)) });
       return;
     }
 
@@ -432,5 +436,6 @@ server.listen(PORT, "0.0.0.0", () => {
   const ips = Object.values(nets).flat().filter((i) => i.family === "IPv4" && !i.internal).map((i) => i.address);
   console.log(`[bridge] pi-web-terminal bridge listening on 0.0.0.0:${PORT}`);
   ips.forEach((ip) => console.log(`[bridge] LAN URL: http://${ip}:${PORT}`));
+  console.log(`[bridge] serving from ${WEB_DIR} (script dir: ${path.dirname(fileURLToPath(import.meta.url))})`);
   console.log(`[bridge] auth token file: ${TOKEN_FILE}`);
 });
