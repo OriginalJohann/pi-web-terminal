@@ -6,7 +6,7 @@
 // size without attaching a second client: no PTY needed, no SIGWINCH, the
 // desktop pane is never resized or disturbed.
 // Input: WS frame kind is the protocol (no content sniffing) —
-//   text frame   = raw bytes typed by xterm (keyboard, paste)
+//   text frame   = raw bytes from the web composer (typed text, no keyboard-to-pane)
 //   binary frame = a toolbar key object {"type":"key","key":"..."}
 // Raw bytes go through `tmux send-keys -l` — tmux 3.8 passes control
 // bytes (0x1b Esc, 0x03 C-c) through literally, so arrow-key CSI sequences

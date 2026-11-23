@@ -24,7 +24,7 @@ Therefore the bridge **polls `tmux capture-pane -p -e -t <target>` every 150 ms*
 - Full fidelity for TUI apps (colors, cursor blocks, custom layouts) because tmux renders the pane exactly; the diff only optimizes bytes, never content.
 
 **Input**: WS frame kind is the protocol (no content sniffing, so typed text can never be mistaken for a control key):
-- text frame = raw bytes typed by xterm → `send-keys -l <bytes>` (tmux 3.8 passes control bytes 0x1b/0x03 literally, so CSI sequences like `\x1b[A` arrive intact and in order).
+- text frame = raw bytes from the web composer (typed/pasted by the user) → `send-keys -l <bytes>` (tmux 3.8 passes control bytes 0x1b/0x03 literally, so CSI sequences like `\x1b[A` arrive intact and in order).
 - binary frame = toolbar key object `{"type":"key","key":"..."}` → named key `send-keys <KEY>` (`esc|cc|enter|tab|altenter|up|down|left|right` → `Escape|C-c|Enter|Tab|M-Enter|Up|Down|Left|Right`).
 - All sends on one connection are queued so frame order never inverts (two `send-keys` calls for one frame could otherwise race).
 
@@ -57,7 +57,9 @@ Map<id, { id, tmuxTarget, tmuxSocket, cwd, sessionFile, pid, shared, createdAt }
 
 - xterm.js 5.3.0 from jsDelivr CDN (no bundler).
 - Login screen → token in localStorage → session switcher (`GET /sessions`, refresh 10 s) → WS stream.
-- Toolbar buttons send binary key objects `{"type":"key","key":"esc|cc|enter|tab|altenter|up|down|left|right"}`; keyboard input goes raw through `term.onData`.
+- **Composer input field** (fixed above the toolbar) is the ONLY writing input: xterm runs with `disableStdin`, so tapping the terminal never opens a keyboard — but selection/copy from the terminal still works. Enter sends, Shift/Cmd/Ctrl+Enter inserts a newline in the field; field auto-grows (≤120 px).
+- Multi-line send contract (line-by-line): each line sent as raw bytes, `altenter` key objects BETWEEN lines (pi inserts a newline in its input without submitting); no trailing newline. After the last line one `enter` key object is sent — Send/Enter in the field = frictionless submit (text lands in pi's input AND is submitted).
+- Toolbar buttons send binary key objects `{"type":"key","key":"esc|cc|enter|tab|altenter|up|down|left|right"}`.
 - Scrollback 10000 in xterm.
 
 ## Extension (`extensions/mirror.ts`, M3)
@@ -83,7 +85,7 @@ Server → client:
 - `{"type":"closed","reason":"..."}` then close 1000 — tmux session/pane gone.
 
 Client → server:
-- text frame: raw UTF-8 (typed characters, incl. `\x1b`/`\x03` and CSI sequences).
+- text frame: raw UTF-8 from the composer (typed characters, incl. `\x1b`/`\x03` and CSI sequences).
 - binary frame: `{"type":"key","key":"esc|cc|enter|tab|altenter|up|down|left|right"}` (toolbar).
 
 ## Files

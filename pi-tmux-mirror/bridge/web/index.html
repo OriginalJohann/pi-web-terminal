@@ -29,6 +29,16 @@
      vertical keeps overflow:auto so a tall phone pane (e.g. 100 rows) can
      scroll when it is taller than the viewport. */
   #term-wrap { flex: 1; min-height: 0; padding: 4px 2px; overflow-x: hidden; overflow-y: auto; }
+  /* Composer: the ONLY writing input. Tapping the terminal never opens a
+     keyboard (xterm runs with disableStdin), so this is where typed text
+     enters — check it, edit it, then Send it to the terminal. */
+  #composer-wrap { display: flex; gap: 6px; padding: 6px 8px; background: #11151f;
+                    border-top: 1px solid #1e2533; }
+  #composer { flex: 1; min-height: 38px; max-height: 120px; resize: none; background: #1a2130;
+              color: #e2e8f0; border: 1px solid #2a3346; border-radius: 6px; padding: 8px;
+              font: 14px/1.4 ui-monospace, "Cascadia Code", Menlo, monospace; }
+  #composer:focus { outline: none; border-color: #3b82f6; }
+  #send { flex: 0 0 auto; padding: 8px 14px; font-size: 13px; font-weight: 600; }
   #toolbar { display: flex; gap: 6px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
              background: #11151f; border-top: 1px solid #1e2533; }
   #toolbar button { flex: 1; max-width: 90px; padding: 10px 0; font-size: 13px; font-weight: 600; }
@@ -64,6 +74,10 @@
     <span id="status"></span>
   </header>
   <div id="term-wrap"><div id="term"></div></div>
+  <div id="composer-wrap">
+    <textarea id="composer" rows="1" placeholder="write here — Enter sends, Shift+Enter newline" spellcheck="false"></textarea>
+    <button id="send">Send</button>
+  </div>
   <div id="toolbar">
     <button data-k="esc">Esc</button>
     <button data-k="cc">Ctrl+C</button>
@@ -84,8 +98,10 @@
 // the pane size always wins (that IS the resize lock — the bridge never resizes
 // the pane, the web client renders at pane size, no SIGWINCH).
 // Toolbar keys go to the bridge as {"type":"key"} objects (named tmux keys).
-// Keyboard input goes raw through term.onData — the bridge routes \x1b/\x03
-// bytes via send-keys -l, which tmux 3.8 passes through literally.
+// xterm runs with disableStdin — tapping the terminal NEVER opens a writing
+// input (selection/copy from the terminal still works). ALL typed input comes
+// from the fixed composer below, sent as raw text frames; the bridge routes
+// those bytes via send-keys -l, which tmux 3.8 passes through literally.
 
 const $ = (id) => document.getElementById(id);
 // The server owns the size ({type:"size"}); xterm renders at pane cols x rows.
@@ -95,11 +111,38 @@ const $ = (id) => document.getElementById(id);
 // purely client-side fit, recomputed on each size frame and on resize.
 let term = new Terminal({
   cursorBlink: false, cursorInactive: true, fontSize: 13, scrollback: 10000,
-  scrollOnUserInput: true, allowProposedApi: true,
+  // disableStdin: no hidden textarea, no keyboard listener — tapping the
+  // terminal can never open a writing input. Selection/copy is untouched;
+  // ALL typed input flows through the composer below. Toolbar buttons and
+  // composer sends still reach the pane via {type:"key"}/typed-byte frames.
+  disableStdin: true, allowProposedApi: true,
   fontFamily: '"Nerd Mono", "JetBrains Mono", ui-monospace, "Cascadia Code", Menlo, monospace',
 });
 term.open($("term"));
-term.onData((d) => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(d); });
+
+// --- composer -> terminal ---------------------------------------------------
+// Multi-line contract (line-by-line): "a\nb" -> type a, Alt+↵ (insert a
+// newline in pi's input box WITHOUT submitting), type b. The Alt+↵ goes
+// BETWEEN lines only — no trailing newline after the last line. After all
+// lines, one final Enter is sent: Send (or Enter in the field) = frictionless
+// submit — the prompt lands in pi's input AND is submitted in one step.
+let composer = $("composer");
+function sendComposer() {
+  const text = composer.value;
+  composer.value = "";
+  composer.style.height = ""; // reset auto-grow for next time
+  if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
+  const lines = text.split("\n");
+  lines.forEach((line, i) => {
+    if (line) ws.send(line); // raw text frame -> tmux send-keys -l (literal bytes)
+    if (i < lines.length - 1)
+      // Alt+↵ inserts a newline in pi's input (empty lines become bare Alt+↵).
+      ws.send(new TextEncoder().encode(JSON.stringify({ type: "key", key: "altenter" })));
+  });
+  // Final Enter: submit the prompt (same named key the toolbar Enter sends).
+  ws.send(new TextEncoder().encode(JSON.stringify({ type: "key", key: "enter" })));
+  composer.focus();
+}
 
 // --- fit the font so `cols` fill the available width (no horizontal scroll) ---
 // currentCols is the pane width from the last {type:"size"} frame. fitFontTo()
@@ -229,6 +272,21 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest("button[data-k]");
   if (b && ws && ws.readyState === WebSocket.OPEN)
     ws.send(new TextEncoder().encode(JSON.stringify({ type: "key", key: b.dataset.k })));
+});
+// Composer: Enter sends, Shift/Cmd/Ctrl+Enter inserts a newline in the field
+// (desktop). Phones get the Send button; newline on phone = Send button after
+// editing is impossible without a key — the field stays single-Enter=send.
+composer.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+    e.preventDefault();
+    sendComposer();
+  }
+});
+$("send").addEventListener("click", sendComposer);
+// Auto-grow the field so a multi-line prompt is visible while editing.
+composer.addEventListener("input", () => {
+  composer.style.height = "auto";
+  composer.style.height = Math.min(composer.scrollHeight, 120) + "px";
 });
 
 let TOKEN = localStorage.getItem("mirror-token");
