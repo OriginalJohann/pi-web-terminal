@@ -77,7 +77,7 @@
   </header>
   <div id="term-wrap"><div id="term"></div></div>
   <div id="composer-wrap">
-    <textarea id="composer" rows="1" placeholder="write here — Enter sends, Shift+Enter newline" spellcheck="false"></textarea>
+    <textarea id="composer" rows="1" placeholder="Write here" spellcheck="false"></textarea>
     <button id="send">Send</button>
   </div>
   <!-- Only the controls the composer-less workflow still needs: interrupt
@@ -119,6 +119,19 @@ let term = new Terminal({
   fontFamily: '"Nerd Mono", "JetBrains Mono", ui-monospace, "Cascadia Code", Menlo, monospace',
 });
 term.open($("term"));
+
+// --- keep the hidden helper textarea permanently unfocusable ---------------
+// xterm 5.3.0 creates .xterm-helper-textarea (tabindex=0) REGARDLESS of
+// disableStdin — disableStdin only gates the data path (typed bytes never
+// reach term.onData / the WS). But on phones a tap on it still opens the
+// soft keyboard, which looks like writing into the terminal. Making it
+// readonly + blurring it on every focusin kills the keyboard-open while
+// leaving selection/copy of the SCREEN untouched (that's xterm-screen,
+// not this textarea).
+term.textarea.readOnly = true;
+term.element.addEventListener("focusin", (e) => {
+  if (e.target === term.textarea) e.target.blur();
+});
 
 // --- composer -> terminal ---------------------------------------------------
 // Multi-line contract (line-by-line): "a\nb" -> type a, Alt+↵ (insert a
