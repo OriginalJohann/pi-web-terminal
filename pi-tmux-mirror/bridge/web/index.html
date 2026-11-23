@@ -4,7 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>pi mirror</title>
-<link rel="icon" href="data:,">
+<!-- Favicon: inline SVG matching the app (dark tile, terminal-green π, mirror
+     arrow). Data URI so no separate file is needed and no placeholder shows. -->
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230b0e14'/%3E%3Crect x='5' y='5' width='54' height='54' rx='9' fill='%2311151f' stroke='%231e2533'/%3E%3Cg fill='none' stroke='%2322c55e' stroke-width='4.5' stroke-linecap='round'%3E%3Cpath d='M25 19v2'/%3E%3Cpath d='M18 23h28'/%3E%3Cpath d='M27 23v20'/%3E%3Cpath d='M41 23v18q0 4 5 3'/%3E%3C/g%3E%3Cg fill='none' stroke='%23e2e8f0' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 50h20m0 0l-5-4m5 4l-5 4'/%3E%3Cpath d='M43 56H23m0 0l5-4m-5 4l5 4'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css">
 <style>
   /* Nerd Font (JetBrains Mono + icons) served by the bridge from the local
@@ -78,16 +80,14 @@
     <textarea id="composer" rows="1" placeholder="write here — Enter sends, Shift+Enter newline" spellcheck="false"></textarea>
     <button id="send">Send</button>
   </div>
+  <!-- Only the controls the composer-less workflow still needs: interrupt
+       (Esc), submit (Enter), history (↑/↓). cc/altenter/tab/left/right were
+       removed from the UI — the {type:"key"} protocol still accepts them. -->
   <div id="toolbar">
     <button data-k="esc">Esc</button>
-    <button data-k="cc">Ctrl+C</button>
     <button data-k="enter">Enter</button>
-    <button data-k="altenter">Alt+↵</button>
-    <button data-k="tab">Tab</button>
     <button data-k="up">↑</button>
     <button data-k="down">↓</button>
-    <button data-k="left">←</button>
-    <button data-k="right">→</button>
   </div>
 </div>
 

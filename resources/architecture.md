@@ -59,7 +59,7 @@ Map<id, { id, tmuxTarget, tmuxSocket, cwd, sessionFile, pid, shared, createdAt }
 - Login screen → token in localStorage → session switcher (`GET /sessions`, refresh 10 s) → WS stream.
 - **Composer input field** (fixed above the toolbar) is the ONLY writing input: xterm runs with `disableStdin`, so tapping the terminal never opens a keyboard — but selection/copy from the terminal still works. Enter sends, Shift/Cmd/Ctrl+Enter inserts a newline in the field; field auto-grows (≤120 px).
 - Multi-line send contract (line-by-line): each line sent as raw bytes, `altenter` key objects BETWEEN lines (pi inserts a newline in its input without submitting); no trailing newline. After the last line one `enter` key object is sent — Send/Enter in the field = frictionless submit (text lands in pi's input AND is submitted).
-- Toolbar buttons send binary key objects `{"type":"key","key":"esc|cc|enter|tab|altenter|up|down|left|right"}`.
+- Toolbar buttons send binary key objects `{"type":"key","key":"..."}`. Toolbar buttons (Esc, Enter, ↑, ↓): `esc|enter|up|down`; cc/altenter/tab/left/right are protocol-only now (no buttons).
 - Scrollback 10000 in xterm.
 
 ## Extension (`extensions/mirror.ts`, M3)
