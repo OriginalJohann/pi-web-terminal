@@ -55,7 +55,7 @@ Map<id, { id, tmuxTarget, tmuxSocket, cwd, sessionFile, pid, shared, createdAt }
 
 ## Web UI (`bridge/web/index.html`)
 
-- xterm.js 5.3.0 from jsDelivr CDN (no bundler).
+- xterm.js 5.3.0 vendored in `bridge/web/` (`xterm.js` + `xterm.css` — no network, no bundler).
 - Login screen → token in localStorage → session switcher (`GET /sessions`, refresh 10 s) → WS stream.
 - **Composer input field** (fixed above the toolbar) is the ONLY writing input: xterm runs with `disableStdin`, so tapping the terminal never opens a keyboard — but selection/copy from the terminal still works. Enter sends, Shift/Cmd/Ctrl+Enter inserts a newline in the field; field auto-grows (≤120 px).
 - Multi-line send contract (line-by-line): each line sent as raw bytes, `altenter` key objects BETWEEN lines (pi inserts a newline in its input without submitting); no trailing newline. After the last line one `enter` key object is sent — Send/Enter in the field = frictionless submit (text lands in pi's input AND is submitted).

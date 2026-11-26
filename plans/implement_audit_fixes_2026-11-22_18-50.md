@@ -1,6 +1,6 @@
 # Plan: implement all audit fixes
 
-Date: 2026-11-22 18:50 — Status: **pending** (draft)
+Date: 2026-11-22 18:50 — Status: **done** (all findings implemented; see git log)
 
 Source: whole-repo audit (this conversation). Findings 1–4 are must-fix, 5–9 and
 12, 14, 17, 20 are should-fix, 19 is nice-to-have. Findings are numbered as in
