@@ -33,6 +33,7 @@ import fs from "node:fs";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
+import { normalizeScreen, diffScreen } from "./screen.mjs";
 
 // Port must be in networking.firewall.allowedTCPPorts on the NixOS host.
 const PORT = Number(process.env.MIRROR_PORT || 30840);
@@ -306,26 +307,11 @@ const server = http.createServer(async (req, res) => {
 });
 
 // --------------------------------------------------------------- WS /stream
-const wss = new WebSocketServer({ server, path: "/stream" });
-
-// strip trailing spaces per line for stable diffs (tmux pads with spaces)
-function normalizeScreen(text) {
-  return text.replace(/\n+$/, "").split("\n").map((l) => l.replace(/\s+$/, ""));
-}
-
-// Diff two screens: returns a minimal ANSI frame updating only changed lines.
-function diffScreen(prev, cur) {
-  const rows = Math.max(prev.length, cur.length);
-  let out = "";
-  for (let i = 0; i < rows; i++) {
-    const a = prev[i] ?? "", b = cur[i] ?? "";
-    if (a !== b) {
-      // move to column 1 of row i+1 (1-based), print line, clear to end of line
-      out += `\x1b[${i + 1};1H${b}\x1b[K`;
-    }
-  }
-  return out;
-}
+// maxPayload caps a single WS text frame at 64 KB. The default (100 MiB) lets
+// any client with the token hold the bridge at ~200–300 MB per frame
+// (buffer + toString copy); with an empty token file that's the whole LAN.
+// A typed line is bytes — 64 KB is orders of magnitude above real input.
+const wss = new WebSocketServer({ server, path: "/stream", maxPayload: 1 << 16 });
 
 wss.on("connection", (ws, req) => {
   const url = new URL(req.url, "http://x");

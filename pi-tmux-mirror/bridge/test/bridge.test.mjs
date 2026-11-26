@@ -13,6 +13,7 @@ import fs from "node:fs";
 import assert from "node:assert";
 import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
+import { normalizeScreen, diffScreen } from "../screen.mjs";
 
 const execFileP = promisify(execFile);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -85,6 +86,33 @@ function stream(port, token, id) {
     setTimeout(() => reject(new Error("ws open timeout")), 5000);
   });
 }
+
+// Pure screen-helper asserts — the contract the web client's frame
+// discriminator depends on: a non-empty diff frame ALWAYS starts with ESC,
+// never with `{`. The client treats a string WS frame as control JSON iff it
+// starts with `{`; these asserts fail if a future change breaks that split.
+// Runs before the tmux check so it passes on a tmux-less machine.
+function testScreen() {
+  // unchanged screen -> empty frame (the server sends nothing)
+  assert.strictEqual(diffScreen(["a", "b"], ["a", "b"]), "", "no change -> empty frame");
+  // empty prev (first frame) -> every line, starts with ESC
+  const first = diffScreen([], ["hello", "world"]);
+  assert(first.startsWith("\x1b"), "first frame starts with ESC");
+  assert(first.includes("\x1b[1;1Hhello") && first.includes("\x1b[2;1Hworld"), "first frame carries all lines");
+  // changed middle line only, unchanged lines absent from the frame
+  const mid = diffScreen(["keep", "old", "keep2"], ["keep", "new", "keep2"]);
+  assert(mid.startsWith("\x1b"), "changed frame starts with ESC");
+  assert(mid.includes("\x1b[2;1Hnew"), "changed line at its row");
+  assert(!mid.includes("keep"), "unchanged lines are not re-sent");
+  // the discriminator boundary: no diff frame may start with `{`
+  for (const frame of [first, mid, diffScreen(["a"], ["{"]), diffScreen([], ["{".repeat(1000)])]) {
+    if (frame) assert(frame[0] === "\x1b", "non-empty frame starts with ESC, never {" );
+  }
+  // normalizeScreen: trailing spaces per line stripped, trailing newlines gone
+  assert.deepStrictEqual(normalizeScreen("a  \nb\n\n"), ["a", "b"], "normalize strips pad + trailing NL");
+  assert.deepStrictEqual(normalizeScreen(""), [""], "empty screen is one empty line");
+}
+testScreen();
 
 async function main() {
   try {
@@ -228,7 +256,7 @@ async function main() {
     35000,
     "liveness sweep",
   );
-  console.error("[test] all assertions passed");
+  console.error("[test] all assertions passed (screen contract + tmux integration)");
   return bridgeProc;
 }
 
