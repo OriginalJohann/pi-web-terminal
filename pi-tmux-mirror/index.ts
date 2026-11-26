@@ -275,10 +275,52 @@ async function passwordFileState(): Promise<string> {
   }
 }
 
+// ---- slash-command manifest (web composer autocomplete) ---------------------
+// The bridge's GET /api/commands needs the commands THIS extension registers.
+// pi runs in TUI mode (no RPC), so the manifest is written here at load time
+// as a projection of the very same objects `reg()` registers — no second
+// hardcoded list, no drift. Written atomically (temp + rename) so the bridge
+// never reads a half-written file; best-effort: on failure the extension
+// still works, the endpoint just lists no extension commands until next load.
+const MANIFEST_FILE = path.join(MIRROR_DIR, "commands.json");
+
+export function buildManifest(
+  entries: { name: string; description?: string; argumentHint?: string }[],
+) {
+  return {
+    commands: entries.map((e) => ({
+      name: e.name,
+      description: e.description || "",
+      argumentHint: e.argumentHint || "",
+    })),
+  };
+}
+
+function writeManifest(entries: { name: string; description?: string; argumentHint?: string }[]) {
+  try {
+    fs.mkdirSync(MIRROR_DIR, { recursive: true });
+    const tmp = `${MANIFEST_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(buildManifest(entries), null, 2) + "\n");
+    fs.renameSync(tmp, MANIFEST_FILE);
+  } catch (e) {
+    logBridgeFail(`manifest write FAILED (${String(e)})`);
+  }
+}
+
 export default function (pi: ExtensionAPI) {
   // keepalive is per pi process: one pane, one timer. session_shutdown clears
   // it, so a fork/resume that switches panes cannot leak the old interval.
   let keepAliveTimer: any = null;
+  // reg(): register a command AND record it for the manifest in one place,
+  // so the bridge's /api/commands list can never drift from what pi loads.
+  const registered: { name: string; description?: string; argumentHint?: string }[] = [];
+  // argumentHint is OUR field (bridge display text), not pi's — registerCommand
+  // accepts {description, handler, getArgumentCompletions} and ignores extras,
+  // so we keep the hint in `def` and project it into the manifest only.
+  const reg = (name: string, def: { description?: string; handler: any; argumentHint?: string }) => {
+    registered.push({ name, description: def.description, argumentHint: def.argumentHint });
+    pi.registerCommand(name, { description: def.description, handler: def.handler });
+  };
   pi.on("session_start", (event: any, ctx: any) => {
     if (!inTmux()) return;
     const sessionFile = ctx.sessionManager?.getSessionFile?.() ?? undefined;
@@ -302,7 +344,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   // ---- /mirror-status ----------------------------------------------------
-  pi.registerCommand("mirror-status", {
+  reg("mirror-status", {
     description: "mirror status: tmux pane, bridge health, sharing, url, password",
     handler: async (_args: string, ctx: any) => {
       const ui = ctx.ui;
@@ -334,7 +376,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   // ---- /mirror-start -----------------------------------------------------
-  pi.registerCommand("mirror-start", {
+  reg("mirror-start", {
     description: "start mirroring THIS session (bridge auto-starts)",
     handler: async (_args: string, ctx: any) => {
       const ui = ctx.ui;
@@ -356,7 +398,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   // ---- /mirror-stop ------------------------------------------------------
-  pi.registerCommand("mirror-stop", {
+  reg("mirror-stop", {
     description: "stop mirroring THIS session",
     handler: async (_args: string, ctx: any) => {
       const ui = ctx.ui;
@@ -378,7 +420,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   // ---- /mirror-tmux ------------------------------------------------------
-  pi.registerCommand("mirror-tmux", {
+  reg("mirror-tmux", {
     description: "hand over THIS session into a background tmux session (then exit)",
     handler: async (_args: string, ctx: any) => {
       const ui = ctx.ui;
@@ -425,8 +467,9 @@ export default function (pi: ExtensionAPI) {
   // session, driven from the phone (not your desktop pi). The web client
   // auto-fits the font so the pane cols fill the viewport width (no
   // horizontal scroll).
-  pi.registerCommand("mirror-phone", {
+  reg("mirror-phone", {
     description: "spawn a phone-sized mirror (pi forked from this session's file in a fresh tmux session; works from a normal terminal too). /mirror-phone [WxH] (default 50x100)",
+    argumentHint: "[WxH]",
     handler: async (args: string, ctx: any) => {
       const ui = ctx.ui;
       const rest = (args || "").trim();
@@ -551,7 +594,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   // ---- /mirror-phone-stop ------------------------------------------------
-  pi.registerCommand("mirror-phone-stop", {
+  reg("mirror-phone-stop", {
     description: "stop (kill) any phone mirror sessions this pi spawned",
     handler: async (_args: string, ctx: any) => {
       const ui = ctx.ui;
@@ -575,7 +618,7 @@ export default function (pi: ExtensionAPI) {
   // socket in /tmp/tmux-<UID>/ (default + all named, incl. -L test sockets).
   // The exclusion is $TMUX-derived, not guessed — the pane that runs the
   // command keeps its own server, so it can never kill the server it is in.
-  pi.registerCommand("mirror-cleanup", {
+  reg("mirror-cleanup", {
     description: "kill all other tmux servers (every socket except this pane's)",
     handler: async (_args: string, ctx: any) => {
       const ui = ctx.ui;
@@ -607,8 +650,9 @@ export default function (pi: ExtensionAPI) {
   });
 
   // ---- /mirror-name <display name> --------------------------------------
-  pi.registerCommand("mirror-name", {
+  reg("mirror-name", {
     description: "rename THIS session: /mirror-name <display name>",
+    argumentHint: "<display name>",
     handler: async (args: string, ctx: any) => {
       const ui = ctx.ui;
       if (!inTmux()) { ui.notify("mirror-name: not inside tmux — nothing to rename", "error"); return; }
@@ -621,7 +665,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   // ---- /mirror-password --------------------------------------------------
-  pi.registerCommand("mirror-password", {
+  reg("mirror-password", {
     description: "set the mirror password (built-in editor)",
     handler: async (_args: string, ctx: any) => {
       const ui = ctx.ui;
@@ -642,8 +686,9 @@ export default function (pi: ExtensionAPI) {
   });
 
   // ---- /mirror-install ---------------------------------------------------
-  pi.registerCommand("mirror-install", {
+  reg("mirror-install", {
     description: "install the bridge to ~/.pi/mirror/bridge (survives the workspace moving)",
+    argumentHint: "[workspace-or-bridge-dir]",
     handler: async (args: string, ctx: any) => {
       const ui = ctx.ui;
       const arg = (args || "").trim();
@@ -661,4 +706,7 @@ export default function (pi: ExtensionAPI) {
       ui.notify(`mirror: bridge installed to ${INSTALLED_BRIDGE_DIR} (server.mjs, web/, node_modules/)`, "info");
     },
   });
+  // Load-time: project the registered commands into ~/.pi/mirror/commands.json
+  // for the bridge's GET /api/commands (see writeManifest above).
+  writeManifest(registered);
 }

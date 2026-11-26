@@ -40,6 +40,21 @@
               color: #e2e8f0; border: 1px solid #2a3346; border-radius: 6px; padding: 8px;
               font: 14px/1.4 ui-monospace, "Cascadia Code", Menlo, monospace; }
   #composer:focus { outline: none; border-color: #3b82f6; }
+  /* Slash-command autocomplete: a small custom <ul> under the header (above
+     the composer), not <datalist> — datalist can't show description + arg
+     hint per row and can't complete on Tab without focus loss on mobile.
+     Rows are tappable: phones rarely expose Tab, so tap is the primary
+     completion path (Tab is a bonus for hardware keyboards). */
+  #cmds { position: fixed; left: 0; right: 0; /* sits above the toolbar (≈48px) + safe area */
+           bottom: calc(48px + env(safe-area-inset-bottom)); z-index: 20;
+           background: #11151f; border-top: 1px solid #2a3346;
+           max-height: 180px; overflow-y: auto; }
+  #cmds li { display: flex; align-items: baseline; gap: 8px; padding: 6px 10px;
+             font-size: 13px; cursor: pointer; border-bottom: 1px solid #1a2130; }
+  #cmds li.sel { background: #1a2130; }
+  #cmds li .nm { font-family: ui-monospace, monospace; color: #22c55e; }
+  #cmds li .ds { color: #8b96ab; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #cmds li .hint { margin-left: auto; color: #8b96ab; font-family: ui-monospace, monospace; flex: 0 0 auto; }
   #send { flex: 0 0 auto; padding: 8px 14px; font-size: 13px; font-weight: 600; }
   #toolbar { display: flex; gap: 6px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
              background: #11151f; border-top: 1px solid #1e2533; }
@@ -76,6 +91,9 @@
     <span id="status"></span>
   </header>
   <div id="term-wrap"><div id="term"></div></div>
+  <!-- slash-command autocomplete rows (hidden unless the composer's first
+       token starts with "/" and matches a known command) -->
+  <ul id="cmds" class="hidden"></ul>
   <div id="composer-wrap">
     <textarea id="composer" rows="1" placeholder="Write here" spellcheck="false"></textarea>
     <button id="send">Send</button>
@@ -92,7 +110,9 @@
 </div>
 
 <script src="./xterm.js"></script>
-<script>
+<!-- main UI as a module (deferred): the xterm.js above is classic and runs
+     first, so `Terminal` exists by the time this runs -->
+<script type="module">
 // Terminal mirror UI.
 // The bridge polls `tmux capture-pane` and sends {type:"size"} + ANSI diff frames;
 // the pane size always wins (that IS the resize lock — the bridge never resizes
@@ -302,20 +322,109 @@ document.addEventListener("click", (e) => {
   if (b && ws && ws.readyState === WebSocket.OPEN)
     ws.send(new TextEncoder().encode(JSON.stringify({ type: "key", key: b.dataset.k })));
 });
-// Composer: Enter sends, Shift/Cmd/Ctrl+Enter inserts a newline in the field
-// (desktop). Phones get the Send button; newline on phone = Send button after
-// editing is impossible without a key — the field stays single-Enter=send.
+$("send").addEventListener("click", sendComposer);
+
+// --- slash-command autocomplete (composer only — Enter still = send) -------
+// The command list is fetched ONCE (per load, after auth) and filtered
+// client-side (matchCommands); no per-keystroke network work (the perf
+// gate). Completion (Tab / tap) fills /name into the composer WITHOUT
+// submitting; Enter always sends the field verbatim, so the WS submit
+// contract is unchanged. matchCommands/buildCompletion come from
+// commands.js (pure, unit-tested in test/bridge.test.mjs).
+import { matchCommands, buildCompletion } from "./commands.js";
+let cmds = [];      // [{name, description, argumentHint}] — cached from /api/commands
+let cmdSel = 0;     // highlighted row in the dropdown
+async function loadCommands() {
+  try {
+    const r = await fetch(`/api/commands?token=${encodeURIComponent(TOKEN)}`);
+    if (r.ok) cmds = (await r.json()).commands || [];
+  } catch {}
+}
+function cmdToken() {
+  // the first token, but only while the cursor is inside it — editing a later
+  // token/line of a draft never reopens the dropdown ("" = not in name stage)
+  const v = composer.value;
+  const sel = composer.selectionStart;
+  const firstWs = v.search(/[\s]/);
+  if (firstWs !== -1 && sel > firstWs) return ""; // cursor past the first token
+  return v.slice(0, firstWs === -1 ? sel : firstWs);
+}
+function renderCmds() {
+  const box = $("cmds");
+  const tok = cmdToken();
+  // name stage: first token starts with "/" and prefix-matches a command
+  // (cmdToken() already returns "" once the cursor leaves the first token)
+  if (tok.startsWith("/")) {
+    const m = matchCommands(cmds, tok);
+    if (m.length) {
+      cmdSel = Math.min(cmdSel, m.length - 1);
+      box.innerHTML = "";
+      m.forEach((c, i) => {
+        const li = document.createElement("li");
+        li.dataset.name = c.name;
+        li.className = i === cmdSel ? "sel" : "";
+        li.innerHTML = `<span class="nm">/${c.name}</span><span class="ds"></span>` +
+          (c.argumentHint ? `<span class="hint"></span>` : "");
+        // description/hint via textContent: no HTML from server-side data
+        li.querySelector(".ds").textContent = c.description || "";
+        if (c.argumentHint) li.querySelector(".hint").textContent = c.argumentHint;
+        li.addEventListener("click", () => completeCmd(c)); // tap = complete (mobile-primary)
+        box.appendChild(li);
+      });
+      box.classList.remove("hidden");
+      return;
+    }
+  }
+  box.classList.add("hidden"); // no match (or token isn't a "/" command): hidden
+}
+function completeCmd(cmd) {
+  composer.value = buildCompletion(cmd);
+  composer.style.height = "auto";
+  composer.focus();
+  $("cmds").classList.add("hidden");
+}
+// Composer key handling (replaces the old Enter-only listener):
+//   Enter = send ALWAYS (the invariant — verbatim, dropdown or not);
+//   dropdown open: Tab completes the highlighted row (no focus move),
+//   ↑/↓ navigate rows, Esc dismisses, typing filters (input event below);
+//   dropdown closed: ↑/↓ stay inert (as before), Esc sends an Esc byte to
+//   the pane (same key the toolbar Esc button sends).
 composer.addEventListener("keydown", (e) => {
+  const open = !$("cmds").classList.contains("hidden");
   if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
     e.preventDefault();
     sendComposer();
+    return;
   }
+  if (open && e.key === "Tab") {
+    e.preventDefault();
+    const m = matchCommands(cmds, cmdToken());
+    if (m.length) completeCmd(m[cmdSel]);
+    return;
+  }
+  if (open && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+    e.preventDefault();
+    const n = matchCommands(cmds, cmdToken()).length;
+    if (!n) return;
+    cmdSel = (cmdSel + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+    const lis = $("cmds").children;
+    for (let i = 0; i < lis.length; i++) lis[i].className = i === cmdSel ? "sel" : "";
+    return;
+  }
+  if (open && e.key === "Escape") {
+    e.preventDefault();
+    $("cmds").classList.add("hidden");
+    return;
+  }
+  if (open && (e.key === "Backspace" || e.key === "Delete")) return; // re-filter on the input event
+  if (open && e.key.length === 1 && !e.ctrlKey && !e.metaKey) return; // same: input event filters
+  if (!open && e.key === "Escape" && ws && ws.readyState === WebSocket.OPEN)
+    ws.send(new TextEncoder().encode(JSON.stringify({ type: "key", key: "esc" })));
 });
-$("send").addEventListener("click", sendComposer);
-// Auto-grow the field so a multi-line prompt is visible while editing.
 composer.addEventListener("input", () => {
   composer.style.height = "auto";
   composer.style.height = Math.min(composer.scrollHeight, 120) + "px";
+  renderCmds();
 });
 
 let TOKEN = localStorage.getItem("mirror-token");
@@ -332,6 +441,7 @@ async function doLogin() {
     localStorage.setItem("mirror-token", TOKEN);
     hideLogin();
     refreshSessions();
+    loadCommands(); // slash list for the composer autocomplete (once, cached)
   } else { $("login-err").textContent = "wrong password"; }
 }
 $("login-btn").addEventListener("click", doLogin);
@@ -344,6 +454,7 @@ $("password").addEventListener("keydown", (e) => { if (e.key === "Enter") doLogi
   if (r.status === 401) return showLogin();
   hideLogin();
   refreshSessions();
+  loadCommands(); // slash list for the composer autocomplete (once, cached)
 })();
 </script>
 </body>

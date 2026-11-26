@@ -20,6 +20,7 @@
 //   PATCH  /sessions/:id       {shared}                    (127.0.0.1 only)
 //   DELETE /sessions/:id                                           (127.0.0.1 only)
 //   GET    /sessions           token auth, shared-only list
+//   GET    /api/commands       token auth; slash-command list for the composer autocomplete
 //   WS     /stream?token=&session=  token auth; screen frames out, input in
 //
 // Auth: single shared secret in ~/.pi/mirror/token (created 0600 on first start).
@@ -34,9 +35,26 @@ import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import { normalizeScreen, diffScreen } from "./screen.mjs";
+import { buildCommandList } from "./commands.mjs";
 
 // Port must be in networking.firewall.allowedTCPPorts on the NixOS host.
 const PORT = Number(process.env.MIRROR_PORT || 30840);
+// MIRROR_HOME override lets tests point the command builder at a throwaway
+// home dir; the default is the real $HOME (state + prompt-template dirs live
+// under it: .pi/mirror/commands.json, .pi/agent/prompts/).
+const HOME = process.env.MIRROR_HOME || os.homedir();
+// Command list TTL: the only mutators are template edits and the extension
+// rewriting its manifest at pi load — both rare, so a 60 s rebuild is cheap
+// and self-heals ordering (the bridge may start before the first pi session
+// wrote the manifest). No per-keystroke work: the client fetches once.
+const COMMANDS_TTL_MS = 60_000;
+let commandCache = { at: 0, list: null };
+function getCommands() {
+  if (Date.now() - commandCache.at < COMMANDS_TTL_MS && commandCache.list) return commandCache.list;
+  commandCache.list = buildCommandList({ home: HOME, cwd: process.cwd() });
+  commandCache.at = Date.now();
+  return commandCache.list;
+}
 // MIRROR_TOKEN_FILE override lets tests run against a throwaway token; the
 // default is the real shared-password file (~/.pi/mirror/token).
 const TOKEN_FILE = process.env.MIRROR_TOKEN_FILE || path.join(os.homedir(), ".pi", "mirror", "token");
@@ -275,6 +293,16 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // slash-command list for the web composer's autocomplete. Token-gated
+    // like GET /sessions (the web UI already holds the token; the list
+    // contains descriptions that mirror shared session content).
+    if (req.method === "GET" && p === "/api/commands") {
+      const secret = currentSecret();
+      if (!secret || url.searchParams.get("token") !== secret) return sendJson(res, 401, { error: "bad token" });
+      sendJson(res, 200, getCommands());
+      return;
+    }
+
     // health check: no auth — used by the pi extension (/mirror status).
     // dir = which copy of the bridge is serving (workspace vs extension dir
     // vs install dir) — answers "is this old code?" without a restart.
@@ -294,7 +322,10 @@ const server = http.createServer(async (req, res) => {
       if (fp.startsWith(WEB_DIR) && fs.existsSync(fp) && fs.statSync(fp).isFile()) {
         const ext = path.extname(fp);
         const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
-        res.writeHead(200, { "content-type": types[ext] || "application/octet-stream" });
+        // html revalidates every load: the page ships new UI (dropdown, …)
+        // and a cached copy would silently miss the new /api/* endpoints of
+        // a restarted bridge. .js/.css change with the page, revalidated too.
+        res.writeHead(200, { "content-type": types[ext] || "application/octet-stream", "cache-control": "no-cache" });
         res.end(fs.readFileSync(fp));
         return;
       }
@@ -403,6 +434,7 @@ wss.on("connection", (ws, req) => {
     if (!closed) timer = setInterval(tick, CAPTURE_INTERVAL_MS);
   });
 });
+
 
 // liveness sweep: drop registrations whose tmux pane no longer exists
 // (covers hard-killed panes where pi's session_shutdown never fired)

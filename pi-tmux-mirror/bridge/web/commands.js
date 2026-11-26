@@ -1,0 +1,14 @@
+// Pure helpers for the composer slash-command autocomplete (web/commands.js).
+// Kept free of DOM so the same functions run in node (test/bridge.test.mjs)
+// and in the browser (index.html, <script type="module">).
+export function matchCommands(list, token) {
+  // token = "/foo" (first composer token, slash included, no whitespace)
+  // -> prefix-matching commands (case-insensitive), capped for the dropdown.
+  const q = (token || "").replace(/^\//, "").toLowerCase();
+  return (list || []).filter((c) => c.name && c.name.toLowerCase().startsWith(q)).slice(0, 8);
+}
+export function buildCompletion(cmd) {
+  // "/name" + trailing space only when the hint marks an OPTIONAL arg
+  // ([...]) — a required (<...>) arg gets no space: the user types it next.
+  return "/" + cmd.name + (cmd.argumentHint && /^\[/.test(cmd.argumentHint) ? " " : "");
+}

@@ -14,6 +14,9 @@ import assert from "node:assert";
 import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
 import { normalizeScreen, diffScreen } from "../screen.mjs";
+import { parseTemplate, mergeCommands, buildCommandList } from "../commands.mjs";
+import { matchCommands, buildCompletion } from "../web/commands.js";
+import { buildManifest } from "../../index.ts";
 
 const execFileP = promisify(execFile);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -114,6 +117,52 @@ function testScreen() {
 }
 testScreen();
 
+// Slash-command list helpers: template parsing (pi 1.6.0 frontmatter format),
+// source merge (extension wins on clash), the extension's manifest shape, the
+// disk builder (missing dirs = empty, never throw), and the client's pure
+// match/complete functions. Runs before the tmux check, like testScreen.
+function testCommands() {
+  const t1 = parseTemplate("review", "---\ndescription: Review staged git changes\nargument-hint: \"[focus]\"\n---\nReview the staged changes.\n");
+  assert.deepStrictEqual(t1, { name: "review", description: "Review staged git changes", argumentHint: "[focus]" });
+  const t2 = parseTemplate("plain", "\n\nfirst line here\nsecond\n");
+  assert.strictEqual(t2.description, "first line here", "no frontmatter -> first non-empty line");
+  assert.strictEqual(t2.argumentHint, "");
+  const merged = mergeCommands(
+    [{ name: "model", description: "builtin" }],
+    [{ name: "model", description: "template" }, { name: "foo", description: "t" }],
+    [{ name: "model", description: "ext", argumentHint: "<m>" }],
+  );
+  const model = merged.commands.find((c) => c.name === "model");
+  assert.strictEqual(model.description, "ext", "extension (last source) wins on name clash");
+  assert.strictEqual(merged.commands.length, 2, "clash deduped, foo kept");
+  assert.deepStrictEqual(
+    buildManifest([{ name: "a", description: "d", argumentHint: "" }, { name: "b" }]),
+    { commands: [{ name: "a", description: "d", argumentHint: "" }, { name: "b", description: "", argumentHint: "" }] },
+  );
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "mirror-cmdtest-"));
+  fs.mkdirSync(path.join(home, ".pi", "mirror"), { recursive: true });
+  fs.mkdirSync(path.join(home, ".pi", "agent", "prompts"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".pi", "agent", "prompts", "review.md"),
+    "---\ndescription: Review staged changes\nargument-hint: <focus>\n---\nbody\n");
+  fs.writeFileSync(path.join(home, ".pi", "mirror", "commands.json"),
+    JSON.stringify({ commands: [{ name: "review", description: "ext review", argumentHint: "" }] }));
+  const list = buildCommandList({ home, cwd: home });
+  const names = list.commands.map((c) => c.name);
+  assert(names.includes("settings") && names.includes("reload"), "built-ins present");
+  const review = list.commands.find((c) => c.name === "review");
+  assert.strictEqual(review.description, "ext review", "template dir + manifest dedup: manifest wins");
+  fs.rmSync(home, { recursive: true, force: true });
+  const cmds = list.commands;
+  assert.strictEqual(matchCommands(cmds, "/mi").length, 0, "no prefix match -> empty (built-ins have no 'mi...')");
+  const all = [{ name: "mirror-name", description: "", argumentHint: "<x>" }, { name: "mirror-phone", description: "", argumentHint: "[WxH]" }];
+  assert.deepStrictEqual(matchCommands(all, "/mirror"), all, "prefix match keeps order");
+  assert.strictEqual(matchCommands(all, "mirror-name").length, 1, "slash-less token still matches (token may lack /)");
+  assert.strictEqual(buildCompletion({ name: "mirror-name", argumentHint: "<x>" }), "/mirror-name", "required arg: no trailing space");
+  assert.strictEqual(buildCompletion({ name: "mirror-phone", argumentHint: "[WxH]" }), "/mirror-phone ", "optional arg: trailing space");
+  assert.strictEqual(buildCompletion({ name: "quit", argumentHint: "" }), "/quit");
+}
+testCommands();
+
 async function main() {
   try {
     await execFileP("tmux", ["-V"]); // presence check only
@@ -124,6 +173,17 @@ async function main() {
   const bin = "tmux";
 
   const port = await freePort();
+  // Throwaway home for the command list (MIRROR_HOME): the test never reads
+  // or writes the real ~/.pi. Fixture = one extension manifest command +
+  // one prompt template ("review" name clash: manifest wins).
+  const testHome = path.join(os.tmpdir(), `mirror-test-home-${process.pid}`);
+  fs.mkdirSync(path.join(testHome, ".pi", "mirror"), { recursive: true });
+  fs.mkdirSync(path.join(testHome, ".pi", "agent", "prompts"), { recursive: true });
+  fs.writeFileSync(path.join(testHome, ".pi", "agent", "prompts", "review.md"),
+    "---\ndescription: template review\nargument-hint: <focus>\n---\nbody\n");
+  fs.writeFileSync(path.join(testHome, ".pi", "mirror", "commands.json"),
+    JSON.stringify({ commands: [{ name: "review", description: "ext review", argumentHint: "" },
+                                  { name: "mirror-name", description: "rename", argumentHint: "<display name>" }] }));
   // Throwaway token: the test bridge reads it via MIRROR_TOKEN_FILE, so the WS
   // input path is tested WITHOUT (and independent of) the user's real
   // ~/.pi/mirror/token — fresh machines and CI run it for real, not skipped.
@@ -131,7 +191,7 @@ async function main() {
   tokenFile = path.join(os.tmpdir(), `mirror-test-token-${process.pid}`);
   fs.writeFileSync(tokenFile, token + "\n", { mode: 0o600 });
   const bridgeProc = spawn(process.execPath, [SERVER], {
-    env: { ...process.env, MIRROR_PORT: String(port), MIRROR_TOKEN_FILE: tokenFile },
+    env: { ...process.env, MIRROR_PORT: String(port), MIRROR_TOKEN_FILE: tokenFile, MIRROR_HOME: testHome },
     stdio: ["ignore", "inherit", "inherit"],
   });
   let up = false;
@@ -141,6 +201,26 @@ async function main() {
   }
   if (!up) throw new Error("bridge did not start");
   console.error(`[test] bridge on :${port}`);
+
+  // ---- /api/commands: token-gated; manifest + template wiring
+  const cmdsNoTok = await httpJson(port, "GET", "/api/commands");
+  assert(cmdsNoTok.status === 401, "/api/commands without token must be 401");
+  const cmdsR = await httpJson(port, "GET", `/api/commands?token=${token}`);
+  assert(cmdsR.status === 200 && Array.isArray(cmdsR.json.commands), "/api/commands returns {commands: []}");
+  const names = cmdsR.json.commands.map((c) => c.name);
+  assert(names.includes("settings") && names.includes("reload"), "built-ins present");
+  const review = cmdsR.json.commands.find((c) => c.name === "review");
+  assert(review && review.description === "ext review", "manifest beats template on name clash");
+  const mname = cmdsR.json.commands.find((c) => c.name === "mirror-name");
+  assert(mname && mname.argumentHint === "<display name>", "manifest argumentHint survives the endpoint");
+  // cache: mutating the manifest within the TTL must NOT change the response
+  fs.writeFileSync(path.join(testHome, ".pi", "mirror", "commands.json"),
+    JSON.stringify({ commands: [{ name: "review", description: "CHANGED" }, { name: "mirror-late", description: "late" }] }));
+  const cmdsCached = await httpJson(port, "GET", `/api/commands?token=${token}`);
+  const cachedReview = cmdsCached.json.commands.find((c) => c.name === "review");
+  assert(cachedReview.description === "ext review" && !cmdsCached.json.commands.some((c) => c.name === "mirror-late"),
+    "list is cached within the TTL (manifest mutation not re-read)");
+  try { fs.rmSync(testHome, { recursive: true, force: true }); } catch {}
 
   // one session, two panes running `cat` (every byte we send is echoed)
   await tmux(bin, "new-session", "-d", "-s", "test", "-x", "80", "-y", "24", "cat");
