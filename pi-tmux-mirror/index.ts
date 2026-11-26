@@ -56,12 +56,10 @@ function inTmux() {
   return Boolean(process.env.TMUX && process.env.TMUX_PANE);
 }
 
-// tmux resolution: MIRROR_TMUX env > PATH > Nix store (/nix/store/*tmux-*/bin/tmux).
 // tmux resolution: MIRROR_TMUX env (set when launched from pi, or by the
-// bridge) or the PATH scan below. NO /nix/store scan here — the bridge
-// does the store scan + stale-path re-resolve (NixOS updates) and gets the
-// result back as MIRROR_TMUX (see ensureBridge); the extension only ever
-// runs tmux in the same environment pi started it in.
+// bridge) > PATH scan > Nix store scan (the extension runs tmux itself —
+// registration, /mirror-phone, … — so it needs the full resolution, see
+// the store fallback below).
 let tmuxBinCache: string | null = null;
 function findTmuxBin(): string {
   if (tmuxBinCache) return tmuxBinCache;
@@ -94,6 +92,16 @@ function tmuxSocketPath(): string | null {
 function paneTarget(): string | null {
   // $TMUX_PANE = global pane id ("%N") — valid tmux target
   return process.env.TMUX_PANE || null;
+}
+
+// Liveness: $TMUX/$TMUX_PANE are set by tmux on the CLIENT side and persist in a shell
+// after the server died (stale attach env). A stale socket would make `tmux new-session`
+// silently auto-start a throwaway server the user can't see — so anything that SPAWNS
+// into the env's socket must probe first.
+async function tmuxPaneAlive(socket: string | null, pane: string | null): Promise<boolean> {
+  if (!pane) return false;
+  try { await tmuxExec(socket, ["display-message", "-p", "-t", pane, ""]); return true; }
+  catch { return false; }
 }
 
 function tmuxExec(socketPath: string | null, args: string[]): Promise<string> {
@@ -428,6 +436,17 @@ export default function (pi: ExtensionAPI) {
       if (m) { cols = Number(m[1]); rows = Number(m[2]); }
       // Works from a normal (non-tmux) terminal too: it spawns a fresh tmux session
       // running pi forked from this session's file — no hand-over, nothing to attach.
+      // BUT a stale $TMUX env (shell from a dead attach) would make us "inside tmux"
+      // against a ghost server: the spawn would auto-start a throwaway server the
+      // user can't see — exactly the "spawned but nothing opens" failure. Probe first.
+      if (inTmux() && !(await tmuxPaneAlive(tmuxSocketPath(), paneTarget()))) {
+        ui.notify(
+          `mirror-phone: your $TMUX points at a tmux pane that no longer exists (stale env from an earlier attach — the tmux server is gone).\n` +
+          `Re-run this in a LIVE tmux pane, or from a plain terminal (then I'll start a fresh tmux session for the phone).`,
+          "error",
+        );
+        return;
+      }
       const up = await ensureBridge(ctx.cwd);
       if (!up) { ui.notify(`/mirror-phone: bridge could not be started — see ${BRIDGE_LOG}`, "error"); return; }
       const name = `pi-phone-${process.pid}-${Date.now() % 100000}`;
@@ -436,8 +455,24 @@ export default function (pi: ExtensionAPI) {
       // command and continues it in the phone pane. Fork (not --session)
       // because this pi stays alive — two live pi processes must not append
       // to one session file. Ephemeral/missing file -> fresh pi (fallback).
-      const sessionFile: string | null | undefined = ctx.sessionManager?.getSessionFile?.();
-      const cmd = sessionFile ? `pi --fork ${JSON.stringify(sessionFile)}` : "pi"; // same quoting convention as /mirror-tmux
+      // getSessionFile() can point at a path that no longer exists (resumed pi holding an
+      // orphaned session path — the backing file was never written / got cleaned up). Forking
+      // that makes the pane's pi die instantly with "Cannot fork: source session file is
+      // empty or invalid". Verify before forking; otherwise fall back to a fresh pi.
+      let sessionFile: string | null | undefined = ctx.sessionManager?.getSessionFile?.() ?? null;
+      let forkSkipped = false;
+      if (sessionFile) {
+        try {
+          const st = fs.statSync(sessionFile);
+          if (st.size === 0) { forkSkipped = true; sessionFile = null; }
+        } catch { forkSkipped = true; sessionFile = null; } // path gone
+      }
+      // Capture the pane's stderr to a file: if the pane's pi dies at startup, the TTY screen
+      // is useless ("<no capture>"), but the crash lands here — one-shot diagnosis instead of guessing.
+      // tmux already runs the pane command via a shell, so the redirect is applied by that shell.
+      const paneLog = path.join(os.tmpdir(), `mirror-phone-${name}.log`);
+      const cmd = `pi ${sessionFile ? `--fork ${JSON.stringify(sessionFile)}` : ""} 2>>${JSON.stringify(paneLog)}`;
+      try { fs.writeFileSync(paneLog, `mirror-phone pane log for ${name}; session=${sessionFile ?? "(fresh)"}\n`); } catch {}
       const spawnErr = await new Promise<string>((resolve) => {
         execFile(
           findTmuxBin(),
@@ -453,22 +488,65 @@ export default function (pi: ExtensionAPI) {
       if (!newPane) { ui.notify(`/mirror-phone: session "${name}" has no pane (tmux error?)`, "error"); return; }
       const newId = `pi:${newPane}`;
       const share = () => bridgeRequest("PATCH", `/sessions/${encodeURIComponent(newId)}`, { shared: true }).catch(() => {});
+      // Wait for the pane's pi to register, but distinguish the two failure shapes:
+      //  - pane DIED while waiting  -> say so, with the pane's last screen as evidence;
+      //  - pane alive, not registered yet -> pi is slow (big forked session / model busy);
+      //    keep waiting in the background (this pi stays alive) and share on discovery.
+      const paneAlive = () => tmuxExec(socket, ["display-message", "-p", "-t", newPane, ""]).then(() => true).catch(() => false);
       const t0 = Date.now();
       let registered = false;
-      while (Date.now() - t0 < 25000) {
+      let lastScreen = "";
+      while (Date.now() - t0 < 60000) {
         const r = await bridgeRequest("GET", `/sessions/${encodeURIComponent(newId)}`).catch(() => null);
         if (r?.ok) { registered = true; await share(); break; } // share exactly once: on discovery
+        if (!(await paneAlive())) break; // pane died — no point waiting longer
+        lastScreen = (await tmuxExec(socket, ["capture-pane", "-p", "-t", newPane]).catch(() => "")).trim();
         await new Promise((r) => setTimeout(r, 500));
       }
-      if (!registered) ui.notify(`/mirror-phone: spawned "${name}" but it did not register with the bridge yet (it will appear when pi starts)`, "error");
-      if (!sessionFile) ui.notify(`/mirror-phone: no session file to fork (ephemeral?) — the phone pane started a fresh pi`, "info");
-      ui.notify(
-        `Phone mirror ready — tmux session "${name}" (${cols}x${rows}) runs pi ${sessionFile ? `forked from ${sessionFile}` : "(fresh)"} for your phone.\n` +
-        `Open ${lanUrl()} on your phone; the font auto-fits the width (no horizontal scroll).\n` +
-        `Attach on this machine: ${findTmuxBin()} attach -t ${name}\n` +
-        `Stop it: /mirror-phone-stop`,
-        "success",
-      );
+      if (!registered) {
+        if (!(await paneAlive())) {
+          // pane is gone — show its last screen we captured (a dead pane can't be captured)
+          // plus the captured stderr (a dead TTY screen is useless; the crash lands in the log)
+          let logTail = "";
+          try { logTail = fs.readFileSync(paneLog, "utf8").trim().slice(-600); } catch {}
+          ui.notify(`/mirror-phone: the phone pane "${name}" died during startup.\nLast screen:\n${lastScreen || "<no capture>"}\nstderr:\n${logTail || "<empty>"}\nfull log: ${paneLog}\nRe-run /mirror-phone to try again.`, "error");
+          return;
+        }
+        // pane alive but not registered yet — keep waiting in the background, share on discovery
+        const bg = setInterval(async () => {
+          const r = await bridgeRequest("GET", `/sessions/${encodeURIComponent(newId)}`).catch(() => null);
+          if (r?.ok) {
+            await share();
+            clearInterval(bg);
+            ui.notify(`Phone mirror ready (late registration) — open ${lanUrl()} on your phone.\nAttach: ${findTmuxBin()} attach -t ${name}\nStop: /mirror-phone-stop`, "success");
+          } else if (!(await paneAlive())) {
+            clearInterval(bg);
+            let logTail = "";
+            try { logTail = fs.readFileSync(paneLog, "utf8").trim().slice(-400); } catch {}
+            ui.notify(`/mirror-phone: pane "${name}" died while waiting for registration.\nstderr: ${logTail || "<empty>"} (full log: ${paneLog}) — re-run /mirror-phone`, "error");
+          }
+        }, 1000);
+        bg.unref?.();
+        ui.notify(`mirror-phone: "${name}" is starting (slow) — it will appear on ${lanUrl()} when pi registers. You can wait.`, "info");
+      }
+      if (!sessionFile) {
+        const msg = forkSkipped
+          ? "/mirror-phone: your session file was gone/empty (resumed pi holding an orphaned session path) — started a fresh pi in the phone pane instead of forking. Note: the phone pane will NOT contain this conversation."
+          : "/mirror-phone: no session file to fork (ephemeral?) — the phone pane started a fresh pi";
+        ui.notify(msg, "info");
+      }
+      // Only claim "ready" when we actually saw the registration; the slow case already
+      // told the user it's starting and will re-notify when the background share lands.
+      if (registered) {
+        try { fs.unlinkSync(paneLog); } catch {} // pane works — nothing to keep from the log
+        ui.notify(
+          `Phone mirror ready — tmux session "${name}" (${cols}x${rows}) runs pi ${sessionFile ? `forked from ${sessionFile}` : "(fresh)"} for your phone.\n` +
+          `Open ${lanUrl()} on your phone; the font auto-fits the width (no horizontal scroll).\n` +
+          `Attach on this machine: ${findTmuxBin()} attach -t ${name}\n` +
+          `Stop it: /mirror-phone-stop`,
+          "success",
+        );
+      }
     },
   });
 
@@ -489,6 +567,42 @@ export default function (pi: ExtensionAPI) {
       if (!names.length) { ui.notify("mirror-phone-stop: no phone session to stop (own session excluded)", "info"); return; }
       for (const n of names) await tmuxExec(socket, ["kill-session", "-t", n]).catch(() => {});
       ui.notify(`mirror-phone-stop: stopped ${names.length} phone session(s)`, "info");
+    },
+  });
+
+  // ---- /mirror-cleanup --------------------------------------------------
+  // Kill every tmux server EXCEPT the one this pane runs in. "Every" = every
+  // socket in /tmp/tmux-<UID>/ (default + all named, incl. -L test sockets).
+  // The exclusion is $TMUX-derived, not guessed — the pane that runs the
+  // command keeps its own server, so it can never kill the server it is in.
+  pi.registerCommand("mirror-cleanup", {
+    description: "kill all other tmux servers (every socket except this pane's)",
+    handler: async (_args: string, ctx: any) => {
+      const ui = ctx.ui;
+      if (!inTmux()) { ui.notify("mirror-cleanup: not inside tmux — refusing to guess which server to keep", "error"); return; }
+      const own = tmuxSocketPath()!;
+      const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+      const dir = path.join("/tmp", `tmux-${uid}`);
+      let entries: string[] = [];
+      try { entries = fs.readdirSync(dir); } catch {}
+      const foreign: { path: string; out: string }[] = [];
+      for (const name of entries) {
+        const p = path.join(dir, name);
+        if (p === own) continue;
+        try {
+          // liveness probe doubles as the session count; stale socket files
+          // (dead server) fail the probe -> nothing to kill
+          const out = await tmuxExec(p, ["list-sessions", "-F", "#{session_name}"]);
+          foreign.push({ path: p, out });
+        } catch {
+          // ECONNREFUSED/stale socket -> server not running
+        }
+      }
+      if (!foreign.length) { ui.notify("mirror-cleanup: no other live tmux servers", "info"); return; }
+      const summary = foreign.map((f) => `${f.path} (${f.out.trim() ? f.out.trim().split("\n").length : 0} session(s))`);
+      if (!(await ui.confirm(`mirror-cleanup: kill ${foreign.length} tmux server(s)?\n\n` + summary.join("\n")))) return;
+      for (const f of foreign) await tmuxExec(f.path, ["kill-server"]).catch(() => {});
+      ui.notify(`mirror-cleanup: killed ${foreign.length} server(s); kept ${own}`, "success");
     },
   });
 
@@ -517,6 +631,9 @@ export default function (pi: ExtensionAPI) {
       if (text !== null && text !== undefined && text !== "") {
         fs.mkdirSync(path.dirname(TOKEN_FILE), { recursive: true });
         fs.writeFileSync(TOKEN_FILE, text + "\n", { mode: 0o600 });
+        // writeFileSync's mode only applies on creation — enforce 0600 on a
+        // pre-existing file (a 0644 token would otherwise survive an edit).
+        try { fs.chmodSync(TOKEN_FILE, 0o600); } catch {}
         ui.notify("mirror password updated (live — no bridge restart needed)", "info");
       } else {
         ui.notify("mirror password unchanged", "info");
