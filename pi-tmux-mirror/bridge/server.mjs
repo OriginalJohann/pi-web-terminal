@@ -45,8 +45,8 @@ import { fileURLToPath } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import { buildCommandList } from "./commands.mjs";
 import { findTmuxBin, tmuxExec } from "./tmux.mjs";
-import { initAuth, currentSecret, checkAuth, resolveTokenFile } from "./auth.mjs";
-import { registry, broadcast, sessionPublic, sharedSessions, broadcastSessions, startCapture, stopCapture, sendFullFrame, registerSession, startLivenessSweep } from "./registry.mjs";
+import { initAuth, checkAuth, checkToken, resolveTokenFile } from "./auth.mjs";
+import { registry, broadcast, sessionPublic, sharedSessions, broadcastSessions, startCapture, stopCapture, deliverInitial, registerSession, startLivenessSweep } from "./registry.mjs";
 
 // Port must be in networking.firewall.allowedTCPPorts on the NixOS host.
 const PORT = Number(process.env.MIRROR_PORT || 30840);
@@ -68,7 +68,7 @@ function getCommands() {
 }
 const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "web");
 // The shared-password file path (for logging); the auth logic itself lives in
-// auth.mjs (initAuth/currentSecret/checkAuth).
+// auth.mjs (initAuth/checkAuth/checkToken).
 const TOKEN_FILE = resolveTokenFile();
 initAuth();
 
@@ -158,8 +158,7 @@ async function requestHandler(req, res) {
       try { id = decodeURIComponent(id); } catch { /* keep raw */ }
       if (req.method === "PATCH") {
         // loopback, or token-authenticated (web UI renames from the phone)
-        const secret = currentSecret();
-        const authed = isLoopback(req) || (secret && url.searchParams.get("token") === secret);
+        const authed = isLoopback(req) || checkToken(req.socket.remoteAddress, url.searchParams.get("token")).ok;
         if (!authed) return sendJson(res, 401, { error: "bad token" });
         const s = registry.get(id);
         if (!s) return sendJson(res, 404, { error: "no such session" });
@@ -177,7 +176,7 @@ async function requestHandler(req, res) {
           // clients are closed (they are watching a session that no longer
           // exists)
           registry.delete(id);
-          stopCapture(s);
+          stopCapture(s, true); // registration gone: no future capture
           for (const ws of s.clients) if (ws.readyState === WebSocket.OPEN) ws.close(1000, "session deleted");
         }
         sendJson(res, 200, { ok: true });
@@ -194,8 +193,7 @@ async function requestHandler(req, res) {
     const closeMatch = p.match(/^\/sessions\/([^/]+)\/close$/);
     if (closeMatch && req.method === "POST") {
       // token-authenticated (any client with the shared password) or loopback
-      const secret = currentSecret();
-      const authed = isLoopback(req) || (secret && url.searchParams.get("token") === secret);
+      const authed = isLoopback(req) || checkToken(req.socket.remoteAddress, url.searchParams.get("token")).ok;
       if (!authed) return sendJson(res, 401, { error: "bad token" });
       let closeId = closeMatch[1];
       try { closeId = decodeURIComponent(closeId); } catch { /* keep raw */ }
@@ -213,7 +211,7 @@ async function requestHandler(req, res) {
       // send {type:"closed"}, but we send it ourselves so it is prompt and
       // the loop cannot race the deletion)
       broadcast(s, JSON.stringify({ type: "closed", reason: "tmux session ended" }));
-      stopCapture(s);
+      stopCapture(s, true); // pane being killed
       for (const ws of s.clients) if (ws.readyState === WebSocket.OPEN) ws.close(1000, "tmux session ended");
       broadcastSessions(); // session left the shared list
       sendJson(res, 200, { ok: true });
@@ -221,8 +219,7 @@ async function requestHandler(req, res) {
     }
 
     if (req.method === "GET" && p === "/sessions") {
-      const secret = currentSecret();
-      if (!secret || url.searchParams.get("token") !== secret) return sendJson(res, 401, { error: "bad token" });
+      if (!checkToken(req.socket.remoteAddress, url.searchParams.get("token")).ok) return sendJson(res, 401, { error: "bad token" });
       sendJson(res, 200, { sessions: sharedSessions() });
       return;
     }
@@ -231,8 +228,7 @@ async function requestHandler(req, res) {
     // like GET /sessions (the web UI already holds the token; the list
     // contains descriptions that mirror shared session content).
     if (req.method === "GET" && p === "/api/commands") {
-      const secret = currentSecret();
-      if (!secret || url.searchParams.get("token") !== secret) return sendJson(res, 401, { error: "bad token" });
+      if (!checkToken(req.socket.remoteAddress, url.searchParams.get("token")).ok) return sendJson(res, 401, { error: "bad token" });
       sendJson(res, 200, getCommands());
       return;
     }
@@ -289,18 +285,19 @@ const wss = new WebSocketServer({ server, path: "/stream", maxPayload: 1 << 16 }
 
 wss.on("connection", (ws, req) => {
   const url = new URL(req.url, "http://x");
-  const secret = currentSecret();
-  if (!secret || url.searchParams.get("token") !== secret) return ws.close(4001, "bad token");
+  if (!checkToken(req.socket.remoteAddress, url.searchParams.get("token")).ok) return ws.close(4001, "bad token");
   const s = registry.get(url.searchParams.get("session") || "");
   if (!s) return ws.close(4002, "unknown session");
 
   // Join this session's client set; the capture loop is per session (started
   // below if none is running), so N phones cost one capture per 150 ms.
   s.clients.add(ws);
+  // Connect handshake (history -> full frame, in order) BEFORE startCapture:
+  // the step is pending on s.bootQueue, so tick's first broadcast waits for
+  // it — on a fresh capture, tick's first frame (the whole screen) must not
+  // land before this client's scrollback frame.
+  deliverInitial(s, ws);
   startCapture(s);
-  // Fresh client: its terminal is empty (the client resets on connect), so
-  // send the whole current screen before the normal diff frames continue.
-  sendFullFrame(s);
 
   // input from browser, two frame kinds (the WS protocol kind is the
   // discriminator, so no content sniffing):
@@ -407,7 +404,7 @@ function shutdown() {
   shutdownStarted = true;
   console.log("[bridge] shutting down");
   for (const s of [...registry.values()]) {
-    stopCapture(s);
+    stopCapture(s, true);
     for (const ws of s.clients) if (ws.readyState === WebSocket.OPEN) ws.close(1000, "bridge shutting down");
   }
   listenServer.close(() => process.exit(0));

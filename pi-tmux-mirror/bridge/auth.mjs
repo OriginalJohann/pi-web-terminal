@@ -52,27 +52,80 @@ export function initAuth({ tokenFile = resolveTokenFile() } = {}) {
 }
 
 // ---------------------------------------------------------------- rate limiting
-// Brute-force protection for /auth: the shared password is a 48-hex value and
-// the bridge is reachable from the whole LAN, so an attacker could try many
-// passwords per second. Lock an IP out for 30 s after 5 consecutive failures
-// (a correct password resets the counter). In-memory: a bridge restart clears
+// Brute-force protection for /auth AND the token checks (checkToken): the
+// shared password is a 48-hex value and the bridge is reachable from the whole
+// LAN, so an attacker could try many passwords per second. Lock an IP out for
+// 30 s after 5 failures within a 60 s window (one success or a 60 s quiet gap
+// resets the count; while locked, even a correct password/token is rejected).
+// In-memory: a bridge restart clears
 // it — acceptable for a LAN product. The lockout is returned as 429 (not 401)
 // so it does not reveal whether the password was right.
+// Failures inside AUTH_WINDOW_MS accumulate toward AUTH_MAX_FAILS; a gap
+// longer than the window (or one success) resets the count. Without this, a
+// single historical lockout re-locked the IP forever (every later wrong
+// attempt renewed the lock for another full window).
+const AUTH_WINDOW_MS = 60_000;
 const AUTH_MAX_FAILS = 5;
-const AUTH_LOCK_MS = 30_000;
+// Lockout duration; MIRROR_AUTH_LOCK_MS lets tests use a short window (the
+// server-side lockout table is per-process, so the test can't reset it from
+// its own process — a short lock simply expires).
+const AUTH_LOCK_MS = Number(process.env.MIRROR_AUTH_LOCK_MS) > 0 ? Number(process.env.MIRROR_AUTH_LOCK_MS) : 30_000;
 const authFailures = new Map(); // ip -> { count, lockedUntil }
-export function authLocked(ip) {
+// Internal to this module (used by checkAuth/checkToken below; no external
+// caller, hence not exported).
+function authLocked(ip) {
   const e = authFailures.get(ip);
   return !!(e && e.lockedUntil > Date.now());
 }
-export function authRecordFailure(ip) {
-  const e = authFailures.get(ip) || { count: 0, lockedUntil: 0 };
-  e.count++;
-  if (e.count >= AUTH_MAX_FAILS) e.lockedUntil = Date.now() + AUTH_LOCK_MS;
-  authFailures.set(ip, e);
+// A failure while the lock has EXPIRED starts a fresh count: the old
+// "count >= 5 -> re-lock" shape meant one historical lockout re-locked the
+// IP forever (every later wrong attempt renewed it for another full window).
+function authRecordFailure(ip) {
+  const e = authFailures.get(ip);
+  const fresh = !e || (Date.now() - e.lastAt) > AUTH_WINDOW_MS;
+  const entry = fresh ? { count: 0, lastAt: Date.now(), lockedUntil: 0 } : e;
+  entry.count = Math.min(entry.count + 1, AUTH_MAX_FAILS);
+  entry.lastAt = Date.now();
+  if (entry.count >= AUTH_MAX_FAILS) entry.lockedUntil = Date.now() + AUTH_LOCK_MS;
+  authFailures.set(ip, entry);
 }
-export function authRecordSuccess(ip) {
+function authRecordSuccess(ip) {
   authFailures.delete(ip);
+}
+
+// Test seam: the whole limiter is in memory, so a test that locks an IP can
+// reset it without waiting 30 s. Never called by the bridge itself.
+export function authResetForTest() {
+  authFailures.clear();
+}
+
+// Constant-time token comparison for the query-string token checks
+// (`GET /sessions`, `WS /stream`, ...). The token is 48 hex chars, so
+// brute force is infeasible anyway — but the /auth rate limit must not be
+// the ONLY limiter on a token guess: every wrong token here counts toward
+// the same per-IP lockout, so a locked IP gets rejected on token checks
+// too (and a correct token from a locked IP is rejected as well — the
+// point is to stop guessing, not to judge the password). The comparison
+// itself is timing-safe so response time never leaks a prefix match.
+export function checkToken(ip, supplied, tokenFile = resolveTokenFile()) {
+  if (authLocked(ip)) return { ok: false, locked: true };
+  const secret = currentSecret(tokenFile);
+  const ok = !!supplied && secret !== null && timingEqual(supplied, secret);
+  if (ok) authRecordSuccess(ip);
+  else authRecordFailure(ip);
+  return { ok, locked: false };
+}
+
+function timingEqual(a, b) {
+  const ba = Buffer.from(a, "utf8");
+  const bb = Buffer.from(b, "utf8");
+  if (ba.length !== bb.length) {
+    // Still burn a comparison (do not branch on length visibly faster);
+    // length is short in the same way as content, so it is not a leak.
+    crypto.timingSafeEqual(ba, Buffer.alloc(ba.length));
+    return false;
+  }
+  return crypto.timingSafeEqual(ba, bb);
 }
 
 // Evaluate a login attempt against the shared secret, applying rate limiting.

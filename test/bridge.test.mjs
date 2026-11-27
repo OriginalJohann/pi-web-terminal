@@ -18,6 +18,8 @@ import { fileURLToPath } from "node:url";
 import { normalizeScreen, diffScreen } from "../pi-tmux-mirror/bridge/screen.mjs";
 import { parseTemplate, mergeCommands, buildCommandList } from "../pi-tmux-mirror/bridge/commands.mjs";
 import { matchCommands, buildCompletion } from "../pi-tmux-mirror/bridge/web/commands.js";
+import { classifyFrame } from "../pi-tmux-mirror/bridge/web/frames.js";
+import { checkToken, authResetForTest } from "../pi-tmux-mirror/bridge/auth.mjs";
 import { buildManifest } from "../pi-tmux-mirror/index.ts";
 // "ws" resolves against the bridge's node_modules via an explicit relative path:
 // the test file lives outside bridge/, so bare "ws" wouldn't resolve from here.
@@ -217,6 +219,49 @@ function testCommands() {
 }
 testCommands();
 
+// Web-client frame-kind discriminator (web/frames.js, same convention as
+// commands.js): the client treats a string frame as control JSON only when it
+// starts with `{` AND parses as JSON with a string `type`. Screen frames
+// always start with ESC (pinned above in testScreen); everything else — a
+// typed-verbatim JSON string, a broken frame — is ANSI, never control.
+function testFrames() {
+  assert.strictEqual(classifyFrame('{"type":"size","cols":80,"rows":24}'), "control", "size frame is control");
+  assert.strictEqual(classifyFrame('{"type":"closed","reason":"x"}'), "control", "closed frame is control");
+  assert.strictEqual(classifyFrame('{"type":"sessions","sessions":[]}'), "control", "sessions frame is control");
+  assert.strictEqual(classifyFrame("\x1b[1;1Hhello\x1b[K"), "ansi", "ESC-prefixed screen frame is ANSI");
+  assert.strictEqual(classifyFrame('{"type":"key","key":"tab"}'), "ansi", "typed-verbatim JSON string stays ANSI (frame KIND is the discriminator, not content)");
+  assert.strictEqual(classifyFrame("plain text line"), "ansi", "plain text is ANSI");
+  assert.strictEqual(classifyFrame("{"), "ansi", "unterminated { frame is ANSI (never crash the stream)");
+  assert.strictEqual(classifyFrame("{}"), "ansi", "JSON object without a string type is ANSI");
+}
+testFrames();
+
+// checkToken: the token gate for GET /sessions, /api/commands, WS /stream,
+// PATCH /sessions/:id and /sessions/:id/close. Same per-IP lockout table as
+// /auth (5 wrong -> 30 s lock), so wrong tokens are not unthrottled guesses.
+// Runs against a throwaway token file (checkToken's third parameter), so the
+// test process never reads the real ~/.pi/mirror/token.
+function testCheckToken() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mirror-auth-test-"));
+  const file = path.join(dir, "token");
+  fs.writeFileSync(file, "secret-token-123\n", { mode: 0o600 });
+  authResetForTest(); // isolate from any earlier lockout in this process
+  const ip = "10.0.0.test"; // never a real bridge client IP
+  assert.strictEqual(checkToken(ip, "secret-token-123", file).ok, true, "correct token passes");
+  assert.strictEqual(checkToken(ip, "wrong-token", file).ok, false, "wrong token fails");
+  assert.strictEqual(checkToken(ip, null, file).ok, false, "missing token fails");
+  assert.strictEqual(checkToken(ip, "", file).ok, false, "empty token fails");
+  // 5 consecutive failures (already at 1) lock the IP: even the correct token
+  // is rejected while locked
+  for (let i = 0; i < 4; i++) assert.strictEqual(checkToken(ip, "wrong-token", file).ok, false, `failure ${i + 2}`);
+  const locked = checkToken(ip, "secret-token-123", file);
+  assert.strictEqual(locked.ok, false, "locked IP rejects the correct token too");
+  assert.strictEqual(locked.locked, true, "lockout is reported, not just a failure");
+  authResetForTest();
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+testCheckToken();
+
 async function main() {
   try {
     await execFileP("tmux", ["-V"]); // presence check only
@@ -245,7 +290,7 @@ async function main() {
   tokenFile = path.join(os.tmpdir(), `mirror-test-token-${process.pid}`);
   fs.writeFileSync(tokenFile, token + "\n", { mode: 0o600 });
   const bridgeProc = spawn(process.execPath, [SERVER], {
-    env: { ...process.env, MIRROR_PORT: String(port), MIRROR_TOKEN_FILE: tokenFile, MIRROR_HOME: testHome },
+    env: { ...process.env, MIRROR_PORT: String(port), MIRROR_TOKEN_FILE: tokenFile, MIRROR_HOME: testHome, MIRROR_AUTH_LOCK_MS: "200" },
     stdio: ["ignore", "inherit", "inherit"],
   });
   let up = false;
@@ -290,6 +335,12 @@ async function main() {
   }
   const authLocked = await httpJson(port, "POST", "/auth", { password: token });
   assert(authLocked.status === 429, "/auth must be locked out (429) after 5 failures");
+  // The lockout table lives in the SERVER process (per-IP, shared between
+  // /auth and the token checks), and the 429 above just locked 127.0.0.1 —
+  // so wait out the test's short lock window (MIRROR_AUTH_LOCK_MS=200) before
+  // any further 127.0.0.1 token check runs. (An in-process reset from here
+  // would touch a different table.)
+  await new Promise((r) => setTimeout(r, 300));
   // CSP on the web UI (the page ships no external resources; the inline
   // script/style blocks are the only exception)
   const uiRes = await fetch(`http://127.0.0.1:${port}/`);
@@ -297,10 +348,37 @@ async function main() {
   const csp = uiRes.headers.get("content-security-policy");
   assert(csp && csp.includes("default-src 'self'"), "GET / carries a CSP header (default-src 'self')");
 
+  // ---- token rate limit: wrong tokens on GET /sessions lock the IP (the
+  // token gate shares the /auth lockout table), even with a correct token
+  // afterwards. Through the non-loopback LAN address (127.0.0.1 is the
+  // extension path and must stay clean for the loopback REST calls). Skipped
+  // without a LAN IP, like the other non-loopback test below.
+  {
+    const lanIp = (Object.values(os.networkInterfaces()).flat()
+      .filter((i) => i.family === "IPv4" && !i.internal).map((i) => i.address))[0];
+      if (lanIp) {
+      const lan = (p) => fetch(`http://${lanIp}:${port}${p}`, { signal: AbortSignal.timeout(5000) }).then((r) => r.status);
+      for (let i = 0; i < 5; i++)
+        assert.strictEqual(await lan(`/sessions?token=wrong`), 401, `wrong token attempt ${i + 1} must be 401`);
+      assert.strictEqual(await lan(`/sessions?token=${token}`), 401,
+        "token check must be locked out after 5 wrong tokens (same table as /auth)");
+      // server-side lock on this IP: let the short test window expire before
+      // the close-from-LAN test below uses the same address
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  }
+
   // ---- WS auth gate: bad token / unknown session are rejected with close codes
   // (the ws lib delivers the close reason as a Buffer — normalize before comparing)
   const closeBadTok = await streamClose(port, "definitely-wrong", "pi:whatever");
   assert(closeBadTok.code === 4001 && closeBadTok.reason.toString() === "bad token", "WS bad token must close with 4001");
+  // That wrong token counts toward the shared per-IP limiter: 127.0.0.1 is
+  // already at the failure cap (from the /auth lockout test above, inside
+  // the 60 s window), so this failure re-locks it for the test's short
+  // window — the correct-token check below must wait that out. In
+  // production this is the intended behavior (a locked IP is rejected even
+  // with the right token).
+  await new Promise((r) => setTimeout(r, 300));
   const closeUnknown = await streamClose(port, token, "pi:does-not-exist");
   assert(closeUnknown.code === 4002 && closeUnknown.reason.toString() === "unknown session", "WS unknown session must close with 4002");
 
@@ -447,6 +525,72 @@ async function main() {
   ph.w.close();
   await tmuxAlive(bin, "kill-session", "-t", "phone");
 
+  // ---- scrollback on connect (phase 2, A1): a fresh client receives the
+  // pane's history ABOVE the visible screen as a PLAIN-TEXT frame (no
+  // cursor positioning — the frame kind never starts with ESC) BEFORE the
+  // screen frame, which always starts with ESC (one line per row).
+  // 300 lines through `cat` on a 24-row pane = 276 scrollback lines;
+  // the window is 200, so line 076 is the first line delivered and line
+  // 000 (oldest) is NOT.
+  await tmux(bin, "new-session", "-d", "-s", "hist", "-x", "80", "-y", "24", "cat");
+  const histPanes = (await tmux(bin, "list-panes", "-t", "hist", "-F", "#{pane_id}")) .stdout.trim().split("\n");
+  const histPane = histPanes[0];
+  const idHist = `pi:${histPane}`;
+  await tmux(bin, "send-keys", "-t", histPane, "-l",
+    Array.from({ length: 300 }, (_, i) => `histline ${String(i).padStart(3, "0")}`).join("\n"));
+  await new Promise((r) => setTimeout(r, 300)); // let cat echo everything
+  await reg(idHist, { shared: true });
+  // An idle pane produces exactly two TEXT frames on connect: the scrollback
+  // (plain text) then the screen (ESC-prefixed). Resolve when the second
+  // frame arrives; a 3 s backstop resolves early with what we have so a
+  // missing frame fails as an assertion, not a timeout.
+  const histObs = await new Promise((resolve, reject) => {
+    const w = new WebSocket(`ws://127.0.0.1:${port}/stream?token=${token}&session=${encodeURIComponent(idHist)}`);
+    const first = { esc: false, body: "" };
+    let sawEscAfter = false;
+    let n = 0;
+    const done = () => { const o = { first, sawEscAfter, n }; w.close(); resolve(o); };
+    const backstop = setTimeout(() => { if (n < 2) done(); }, 3000);
+    w.on("message", (d) => {
+      const s = d.toString();
+      if (s.startsWith("{")) return; // count TEXT frames only (screen content)
+      if (n === 0) { first.esc = s.startsWith("\u001b"); first.body = s; }
+      else if (!sawEscAfter && s.startsWith("\u001b")) { sawEscAfter = true; }
+      n++;
+      if (n >= 2) { clearTimeout(backstop); done(); }
+    });
+    w.on("error", (e) => { clearTimeout(backstop); reject(new Error(`hist ws: ${e.message}`)); });
+    setTimeout(() => { clearTimeout(backstop); reject(new Error("hist ws open timeout")); }, 5000);
+  });
+  assert(histObs.first.esc === false, "connect frame 1 must be the scrollback (plain text, no cursor positioning)");
+  assert(histObs.first.body.includes("histline 076"), "scrollback window starts at line 076 (200 above a 276-line history)");
+  assert(!histObs.first.body.includes("histline 000"), "scrollback window must not reach line 000 (only 200 lines)");
+  assert(histObs.sawEscAfter, "the screen frame (starts with ESC) must follow the scrollback frame");
+
+  // ---- reconnect after ALL clients left (phase-1 bug, fixed in A1): the
+  // last client leaving stops the capture (reversible), and the next
+  // connection must receive the CURRENT screen — not the pre-disconnect
+  // one (the old stopCapture latched closed=true, so a reconnect got a
+  // stale full frame and then nothing).
+  await tmux(bin, "new-session", "-d", "-s", "rr", "-x", "80", "-y", "24", "cat");
+  const rrPanes = (await tmux(bin, "list-panes", "-t", "rr", "-F", "#{pane_id}")) .stdout.trim().split("\n");
+  const rrPane = rrPanes[0];
+  const idRr = `pi:${rrPane}`;
+  await reg(idRr, { shared: true });
+  await tmux(bin, "send-keys", "-t", rrPane, "-l", "rr-old\n");
+  const rr1 = await stream(port, token, idRr);
+  assert(await waitFor(() => rr1.text().includes("rr-old"), 3000, "first client sees rr-old"), "first client sees rr-old");
+  rr1.w.close(); // last client -> capture stops (reversible)
+  await new Promise((r) => setTimeout(r, 300));
+  await tmux(bin, "send-keys", "-t", rrPane, "-l", "rr-new\n");
+  await new Promise((r) => setTimeout(r, 200));
+  const rr2 = await stream(port, token, idRr);
+  assert(await waitFor(() => rr2.text().includes("rr-new"), 3000, "reconnector receives the CURRENT screen"),
+    "reconnector must receive a fresh capture (rr-new), not the stale pre-disconnect screen");
+  rr2.w.close();
+  await tmuxAlive(bin, "kill-session", "-t", "rr");
+  await tmuxAlive(bin, "kill-session", "-t", "hist");
+
   // ---- close kills the PANE, not the session (audit finding 1).
   // Both panes are still alive here: killing B must leave A (and the
   // session) running.
@@ -471,6 +615,10 @@ async function main() {
       .then((r) => r.json().then((j) => ({ status: r.status, json: j })));
     const closeBad = await closeFromLan(`/sessions/${encodeURIComponent(idA)}/close?token=definitely-wrong`);
     assert(closeBad.status === 401, "/close with wrong token (non-loopback) must be 401");
+    // same shared-limiter effect as the WS gate above: this failure re-locks
+    // the LAN IP (at its cap from the token rate-limit test, inside the
+    // window) for the test's short window — wait it out first
+    await new Promise((r) => setTimeout(r, 300));
     const closeOk = await closeFromLan(`/sessions/${encodeURIComponent(idA)}/close?token=${token}`);
     assert(closeOk.status === 200, "/close with correct token (non-loopback) must be 200");
     // pane A is dead now; the stream `a` reports it on the next failed tick
@@ -517,7 +665,7 @@ async function main() {
   // self-signed cert can be generated; otherwise it is skipped.
   {
     const bad = spawn(process.execPath, [SERVER], {
-      env: { ...process.env, MIRROR_PORT: String(await freePort()), MIRROR_TOKEN_FILE: tokenFile, MIRROR_HOME: testHome, MIRROR_TLS_CERT: "/nonexistent/cert.pem", MIRROR_TLS_KEY: "/nonexistent/key.pem" },
+      env: { ...process.env, MIRROR_PORT: String(await freePort()), MIRROR_TOKEN_FILE: tokenFile, MIRROR_HOME: testHome, MIRROR_TLS_CERT: "/nonexistent/cert.pem", MIRROR_TLS_KEY: "/nonexistent/key.pem", MIRROR_AUTH_LOCK_MS: "200" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let out = "";
@@ -548,7 +696,7 @@ async function main() {
       "-keyout", key, "-out", cert, "-subj", "/CN=localhost"], { timeout: 30000 });
     const tlsPort = await freePort();
     const tlsBridge = spawn(process.execPath, [SERVER], {
-      env: { ...process.env, MIRROR_PORT: String(tlsPort), MIRROR_TOKEN_FILE: tokenFile, MIRROR_HOME: testHome, MIRROR_TLS_CERT: cert, MIRROR_TLS_KEY: key },
+      env: { ...process.env, MIRROR_PORT: String(tlsPort), MIRROR_TOKEN_FILE: tokenFile, MIRROR_HOME: testHome, MIRROR_TLS_CERT: cert, MIRROR_TLS_KEY: key, MIRROR_AUTH_LOCK_MS: "200" },
       stdio: ["ignore", "inherit", "inherit"],
     });
     let up = false;
@@ -650,6 +798,9 @@ try {
   console.error(`FAIL: ${e.message}`);
   process.exit(1);
 } finally {
+  // safety net: never leave the in-memory limiter locked (it would 401 the
+  // next test run's first token checks for 30 s)
+  try { authResetForTest(); } catch {}
   try { bridgeProc?.kill(); } catch {}
   try { await execFileP("tmux", ["-L", SOCK, "kill-server"], { timeout: 5000 }); } catch {}
   try { fs.unlinkSync(tokenFile); } catch {}

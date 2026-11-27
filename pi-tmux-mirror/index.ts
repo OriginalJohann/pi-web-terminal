@@ -40,6 +40,27 @@ function bridgeBase() {
   return `http://127.0.0.1:${BRIDGE_PORT}`;
 }
 
+// Wait (poll every 500 ms, up to `ms`) until the session with the given id is
+// registered with the bridge (GET /sessions/<id> answers ok). Shared by the
+// /mirror-tmux and /mirror-phone handovers: both spawn a tmux pane whose pi
+// registers itself on session_start, and both must wait for that
+// registration before telling the user what actually happened.
+async function waitForRegistration(id: string, ms: number, onRound?: () => Promise<void>): Promise<boolean> {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const r = await bridgeRequest("GET", `/sessions/${encodeURIComponent(id)}`).catch(() => null);
+    if (r?.ok) return true;
+    // Optional per-round hook (liveness probe, pacing, evidence capture for
+    // /mirror-phone). A rejection aborts the wait early (e.g. pane died) and
+    // is reported as plain false — the caller then checks WHY (pane liveness,
+    // last screen, stderr log), exactly as before this helper existed.
+    if (onRound) {
+      try { await onRound(); } catch { break; }
+    }
+  }
+  return false;
+}
+
 async function bridgeRequest(method: string, p: string, body?: object): Promise<{ ok: boolean; status: number; json: any }> {
   const res = await fetch(bridgeBase() + p, {
     method,
@@ -441,12 +462,7 @@ export default function (pi: ExtensionAPI) {
       if (newPane) {
         const newId = `pi:${newPane}`;
         const share = () => bridgeRequest("PATCH", `/sessions/${encodeURIComponent(newId)}`, { shared: true }).catch(() => {});
-        const t0 = Date.now();
-        while (Date.now() - t0 < 25000) {
-          const r = await bridgeRequest("GET", `/sessions/${encodeURIComponent(newId)}`).catch(() => null);
-          if (r?.ok) { await share(); registered = true; break; } // share exactly once: on discovery
-          await new Promise((r) => setTimeout(r, 500));
-        }
+        if (await waitForRegistration(newId, 25000)) { await share(); registered = true; } // share exactly once: on discovery
       }
       if (!newPane) {
         ui.notify(
@@ -543,15 +559,18 @@ export default function (pi: ExtensionAPI) {
       //  - pane alive, not registered yet -> pi is slow (big forked session / model busy);
       //    keep waiting in the background (this pi stays alive) and share on discovery.
       const paneAlive = () => tmuxExec(socket, ["display-message", "-p", "-t", newPane, ""]).then(() => true).catch(() => false);
-      const t0 = Date.now();
       let registered = false;
       let lastScreen = "";
-      while (Date.now() - t0 < 60000) {
-        const r = await bridgeRequest("GET", `/sessions/${encodeURIComponent(newId)}`).catch(() => null);
-        if (r?.ok) { registered = true; await share(); break; } // share exactly once: on discovery
-        if (!(await paneAlive())) break; // pane died — no point waiting longer
+      // waitForRegistration probes the bridge each round; the pane liveness +
+      // last-screen capture happen between rounds (stop early if the pane
+      // died — the 60 s budget is the outer limit in both directions).
+      if (await waitForRegistration(newId, 60000, async () => {
+        if (!(await paneAlive())) throw new Error("pane died"); // break out of the wait
         lastScreen = (await tmuxExec(socket, ["capture-pane", "-p", "-t", newPane]).catch(() => "")).trim();
-        await new Promise((r) => setTimeout(r, 500));
+        await new Promise((r) => setTimeout(r, 500)); // pace the rounds like before (500 ms)
+      })) {
+        registered = true;
+        await share(); // share exactly once: on discovery
       }
       if (!registered) {
         if (!(await paneAlive())) {
@@ -590,7 +609,9 @@ export default function (pi: ExtensionAPI) {
       if (registered) {
         try { fs.unlinkSync(paneLog); } catch {} // pane works — nothing to keep from the log
         ui.notify(
-          `Phone mirror ready — tmux session "${name}" (${cols}x${rows}) runs pi ${sessionFile ? `forked from ${sessionFile}` : "(fresh)"} for your phone.\n` +
+          // forkSkipped (orphan/empty session file) means the pane runs a FRESH pi even
+          // though sessionFile was set — the old ternary would have lied "forked from".
+          `Phone mirror ready — tmux session "${name}" (${cols}x${rows}) runs pi ${forkSkipped ? "(fresh — your session file was gone/empty)" : sessionFile ? `forked from ${sessionFile}` : "(fresh)"} for your phone.\n` +
           `Open ${lanUrl()} on your phone; the font auto-fits the width (no horizontal scroll).\n` +
           `Attach on this machine: ${findTmuxBin()} attach -t ${name}\n` +
           `Stop it: /mirror-phone-stop`,

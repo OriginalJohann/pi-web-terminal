@@ -34,6 +34,7 @@ pi-web-terminal/
         │   ├── manifest.json     # PWA manifest (installable home-screen app; standalone, #0b0e14, icon.svg)
         │   ├── icon.svg          # PWA icon + favicon (dark tile, terminal-green π, mirror arrow)
         │   ├── commands.js       # pure client autocomplete helpers (matchCommands/buildCompletion), shared with tests
+        │   ├── frames.js         # pure client WS frame-kind discriminator (classifyFrame), shared with tests
         │   └── xterm.js / xterm.css   # vendored xterm 5.3.0 (no CDN — LAN-only product)
 ```
 
@@ -43,6 +44,7 @@ Install: `cp -r pi-tmux-mirror ~/.pi/agent/extensions/` (pi discovers the dir vi
 - Node ≥ 26, ESM (`.mjs`). No build step: pi (jiti) loads `index.ts` directly.
 - Bridge port `30840` (override: `MIRROR_PORT`), plain HTTP by default inside the FritzBox/WireGuard setup; optional TLS via `MIRROR_TLS_CERT`/`MIRROR_TLS_KEY`.
 - State: `~/.pi/mirror/` (token, bridge.log, bridge.pid, `commands.json` = slash-command manifest written by the extension at load; `/mirror-install` copy in `bridge/`).
+- Rate limiting: one shared in-memory counter per IP — 5 failed auth OR token checks within a 60 s sliding window → 30 s lockout (`/auth` answers 429, token-gated endpoints reject; a locked IP is rejected even with the right token). One success or a 60 s quiet gap resets the count. In-memory only — a bridge restart clears it. Token checks use `auth.mjs:checkToken` (timing-safe compare). Test seam: `MIRROR_AUTH_LOCK_MS` shortens the lock window; `authResetForTest()` clears the in-process table.
 - Commands are flat (`/mirror-status`, …) — pi registers one command per string, no subcommands.
 - All automated tmux tests use an isolated socket, never the user's real tmux server.
 - Docs in English.

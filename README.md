@@ -122,8 +122,10 @@ Override the port with `MIRROR_PORT=<port>` in the environment of the pi that st
   it serves `https://` / `wss://` instead of plain HTTP. Default (unset): plain HTTP,
   unchanged. Files missing/unreadable → the bridge fails fast with a clear error in
   `bridge.log` and exits (so a half-configured TLS setup is loud, not silent).
-- **Login rate limit**: after 5 failed password attempts from one IP, the `/auth` endpoint
-  is locked for that IP for 30 s and returns 429 (no further detail). A successful login
+- **Login rate limit**: 5 failed logins OR token checks from one IP within 60 s lock that
+  IP for 30 s (`/auth` returns 429, token-gated endpoints like `GET /sessions` and
+  `WS /stream` reject — token guessing is throttled like password guessing). While
+  locked, even the correct password/token is rejected. One success or 60 s of quiet
   resets the counter. In-memory only — restarting the bridge clears lockouts.
 
 ## Setup — non-Nix systems

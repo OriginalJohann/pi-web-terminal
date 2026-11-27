@@ -50,7 +50,6 @@
   /* #24304a: pressed-button shade — not a theme token, so it stays a literal
      (the 10 tokens above cover the structural colors; this is a one-off). */
   button:active { background: #24304a; }
-  #close { color: var(--danger); border-color: #4a2530; }
   /* Width is fit to the pane cols by auto-fitFont() (no horizontal scroll);
      vertical keeps overflow:auto so a tall phone pane (e.g. 100 rows) can
      scroll when it is taller than the viewport. */
@@ -83,6 +82,27 @@
   #toolbar { display: flex; gap: 6px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
              background: var(--bg-panel); border-top: 1px solid var(--border); }
   #toolbar button { flex: 1; max-width: 90px; padding: 10px 0; font-size: 13px; font-weight: 600; }
+  /* Session picker: bottom sheet (fixed overlay above the toolbar, below the
+     autocomplete dropdown z=20). Sheet = 70vh; backdrop = dim tap target. */
+  #sheet-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, .5); z-index: 30; }
+  #sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 31;
+           max-height: 70vh; display: flex; flex-direction: column;
+           background: var(--bg-panel); border-top: 1px solid var(--border-strong);
+           border-radius: 12px 12px 0 0; }
+  #sheet .sheet-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+                       font-size: 13px; font-weight: 600; color: var(--text-dim);
+                       border-bottom: 1px solid var(--border); }
+  #sheet .sheet-head button { flex: 0 0 auto; margin-left: auto; padding: 2px 8px;
+                              background: transparent; border: 0; color: var(--text-dim); font-size: 16px; }
+  #sheet-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; }
+  #sheet-list li { display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+                  border-bottom: 1px solid var(--border); cursor: pointer; }
+  #sheet-list li:last-child { border-bottom: 0; }
+  #sheet-list .s-name { font-size: 14px; font-weight: 600; }
+  #sheet-list .s-sub { color: var(--text-dim); font-size: 12px; overflow: hidden;
+                      text-overflow: ellipsis; white-space: nowrap; }
+  #sheet-list .s-act { margin-left: auto; display: flex; gap: 4px; }
+  #sheet-list .s-act button { flex: 0 0 auto; padding: 6px 9px; font-size: 13px; }
   #login { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
             background: var(--bg); z-index: 10; }
   #login .box { width: min(90vw, 320px); }
@@ -101,6 +121,8 @@
      token (the 10 tokens cover the app's palette). */
   .dot.reconnecting { background: #f59e0b; }
   .dot.down { background: var(--danger); }
+  /* per-session dots in the sheet: dim = shared but not the open stream */
+  .dot.none { background: var(--border-strong); }
 </style>
 </head>
 <body>
@@ -116,10 +138,7 @@
 <div id="app" class="hidden">
   <header>
     <span class="title">pi mirror</span>
-    <select id="sessions"></select>
-    <button id="refresh" title="refresh list">⟳</button>
-    <button id="rename" title="rename the selected session">✎</button>
-    <button id="close" title="close (kill) the selected session">✕</button>
+    <button id="refresh" title="shared sessions">⟳</button>
     <div class="spacer"></div>
     <span class="dot down" id="dot"></span>
     <span id="status"></span>
@@ -140,6 +159,20 @@
     <button data-k="enter">Enter</button>
     <button data-k="up">↑</button>
     <button data-k="down">↓</button>
+  </div>
+  <!-- Session picker: a bottom SHEET (replaces the former native <select>).
+       ⟳ opens it (and re-renders from the pushed list); a row = one shared
+       session: tap the row = open its stream, ✎ rename, ✱ hide (PATCH
+       shared:false — it drops out of the list via the push frame), ✕ close
+       (kill the pane). The shared-list push ({type:"sessions"}) re-renders
+       this, so a hidden/closed session disappears live. -->
+  <div id="sheet-backdrop" class="hidden"></div>
+  <div id="sheet" class="hidden">
+    <div class="sheet-head">
+      <span>shared sessions</span>
+      <button id="sheet-x" title="close">✕</button>
+    </div>
+    <ul id="sheet-list"></ul>
   </div>
 </div>
 
@@ -283,17 +316,17 @@ function openStream(id) {
   ws = new WebSocket(`${proto}://${location.host}/stream?token=${encodeURIComponent(TOKEN)}&session=${encodeURIComponent(id)}`);
   ws.onopen = () => { reconnectAttempts = 0; setStatus("connected"); setDot("open"); };
   ws.onmessage = (ev) => {
-    const t = typeof ev.data;
-    if (t === "string") {
-      if (ev.data.startsWith("{")) {
-        const m = JSON.parse(ev.data);
-        if (m.type === "size") { term.resize(m.cols, m.rows); fitFontTo(m.cols); return; }
-        if (m.type === "closed") { setStatus(m.reason || "closed", true); term.write(`\r\n\x1b[31m${m.reason || "closed"}\x1b[0m`); return; }
-        if (m.type === "sessions") { renderSessions(m.sessions); return; }
-      }
-      // otherwise: ANSI diff frame
-      term.write(ev.data);
+    if (typeof ev.data !== "string") return; // binary frames go client -> server only
+    if (classifyFrame(ev.data) === "control") {
+      const m = JSON.parse(ev.data);
+      if (m.type === "size") { term.resize(m.cols, m.rows); fitFontTo(m.cols); return; }
+      if (m.type === "closed") { setStatus(m.reason || "closed", true); term.write(`\r\n\x1b[31m${m.reason || "closed"}\x1b[0m`); return; }
+      if (m.type === "sessions") { sheetSessions = m.sessions; renderSessions(m.sessions); return; }
     }
+    // ANSI diff frame — includes a `{`-leading frame typed verbatim (the frame
+    // KIND is the discriminator, never the content) and any unknown control
+    // type (rendered as before, so a new frame type can't wedge the UI)
+    term.write(ev.data);
   };
   ws.onclose = (e) => {
     if (!ws) return; ws = null;
@@ -308,58 +341,116 @@ function openStream(id) {
   ws.onerror = () => { setStatus("error", true); setDot("down"); }
 }
 
-// Render the shared-session list (from GET /sessions or the pushed
-// {type:"sessions"} WS frame — same shape). Switches the stream to the first
-// session when the current one is no longer listed (it was closed/deleted).
+// Render the shared-session list into the bottom sheet (from GET /sessions
+// or the pushed {type:"sessions"} WS frame — same shape). Switches the stream
+// to the first session when the current one is no longer listed (it was
+// closed/deleted) — the load-bearing auto-switch from the old <select>.
+function displayName(s) {
+  return s.name || (s.cwd ? s.cwd.split("/").pop() : s.id);
+}
 function renderSessions(sessions) {
-  const sel = $("sessions");
+  const list = $("sheet-list");
   const prev = currentSession;
-  sel.innerHTML = "";
-  for (const s of sessions) {
-    const o = document.createElement("option");
-    o.value = s.id;
-    const name = s.name || (s.cwd ? s.cwd.split("/").pop() : s.id);
-    o.textContent = name;
-    sel.appendChild(o);
+  list.innerHTML = "";
+  if (!sessions.length) {
+    const li = document.createElement("li");
+    const sub = document.createElement("span");
+    sub.className = "s-sub";
+    sub.textContent = "(none)";
+    li.appendChild(sub);
+    list.appendChild(li);
   }
-  if (!sessions.length) { sel.innerHTML = "<option value=''></option>"; sel.options[0].textContent = "(none)"; }
+  for (const s of sessions) {
+    const li = document.createElement("li");
+    li.dataset.id = s.id;
+    const dot = document.createElement("span");
+    // per-session status dot: green = this is the open stream, dim = shared
+    dot.className = "dot " + (s.id === currentSession ? "open" : "none");
+    const nm = document.createElement("span");
+    nm.className = "s-name";
+    nm.textContent = displayName(s);
+    const sub = document.createElement("span");
+    sub.className = "s-sub";
+    sub.textContent = s.cwd ? s.cwd.split("/").pop() : "";
+    const act = document.createElement("span");
+    act.className = "s-act";
+    for (const [title, glyph, actKey] of [["rename", "✎", "rename"], ["hide", "✱", "hide"], ["close (kill)", "✕", "close"]]) {
+      const b = document.createElement("button");
+      b.textContent = glyph;
+      b.title = title;
+      // stopPropagation: a tap on an action must NOT open the session
+      b.addEventListener("click", (e) => { e.stopPropagation(); sheetAction(actKey, s.id); });
+      act.appendChild(b);
+    }
+    li.appendChild(dot); li.appendChild(nm); li.appendChild(sub); li.appendChild(act);
+    // row tap = open that session's stream and dismiss the sheet (list->detail)
+    li.addEventListener("click", () => { if (s.id) { closeSheet(); openStream(s.id); } });
+    list.appendChild(li);
+  }
   const want = prev && sessions.some((s) => s.id === prev) ? prev : sessions[0] && sessions[0].id;
   if (want && want !== currentSession) openStream(want);
 }
+// Sheet open/close. Opening re-renders from the pushed list AND refreshes
+// (fetch) — the one network action of the whole sheet, so a manual open is
+// also the manual refresh.
+function openSheet() {
+  renderSessions(sheetSessions || []);
+  $("sheet-backdrop").classList.remove("hidden");
+  $("sheet").classList.remove("hidden");
+  refreshSessions();
+}
+function closeSheet() {
+  $("sheet-backdrop").classList.add("hidden");
+  $("sheet").classList.add("hidden");
+}
+function sheetAction(kind, id) {
+  if (kind === "rename") return renameSession(id);
+  if (kind === "hide") return hideSession(id);
+  if (kind === "close") return closeSession(id);
+}
+async function renameSession(id) {
+  const cur = (sheetSessions || []).find((s) => s.id === id);
+  const name = prompt("Session name:", cur ? displayName(cur) : "");
+  if (name === null || name === "") return;
+  try {
+    const r = await fetch(`/sessions/${encodeURIComponent(id)}?token=${encodeURIComponent(TOKEN)}`,
+      { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) });
+    if (r.ok) refreshSessions(); else setStatus(`rename failed (${r.status})`, true);
+  } catch { setStatus("rename failed", true); }
+}
+// "Hide" = unshare: PATCH {shared:false} (token auth, the same PATCH the
+// rename uses). The session drops out of the pushed list — no local update.
+async function hideSession(id) {
+  if (!confirm("Hide this session from the phone? The tmux pane keeps running.")) return;
+  try {
+    const r = await fetch(`/sessions/${encodeURIComponent(id)}?token=${encodeURIComponent(TOKEN)}`,
+      { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ shared: false }) });
+    if (!r.ok) setStatus(`hide failed (${r.status})`, true);
+  } catch { setStatus("hide failed", true); }
+}
+async function closeSession(id) {
+  if (!confirm("Close this session? The tmux pane is killed and pi exits.")) return;
+  try {
+    await fetch(`/sessions/${encodeURIComponent(id)}/close?token=${encodeURIComponent(TOKEN)}`, { method: "POST" });
+    if (currentSession === id && ws) { try { ws.close(); } catch {} ws = null; currentSession = null; term.reset(); }
+    refreshSessions();
+  } catch {}
+}
+$("refresh").addEventListener("click", openSheet);
+$("sheet-x").addEventListener("click", closeSheet);
+$("sheet-backdrop").addEventListener("click", closeSheet);
+// sheetSessions = last pushed/fetched shared list — the sheet re-renders
+// from it on open (refreshSessions() then fetches the fresh one).
+let sheetSessions = [];
 async function refreshSessions() {
   let r;
   try { r = await fetch(`/sessions?token=${encodeURIComponent(TOKEN)}`); } catch { return; }
   if (r.status === 401) return showLogin();
   const data = await r.json();
+  sheetSessions = data.sessions;
   renderSessions(data.sessions);
 }
-$("refresh").addEventListener("click", refreshSessions);
-$("rename").addEventListener("click", async () => {
-  const sel = $("sessions");
-  const id = sel.value;
-  if (!id) return;
-  const cur = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : "";
-  const name = prompt("Session name:", cur);
-  if (name === null || name === "") return;
-  try {
-    const r = await fetch(`/sessions/${encodeURIComponent(id)}?token=${encodeURIComponent(TOKEN)}`, {
-      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name })
-    });
-    if (r.ok) refreshSessions(); else setStatus(`rename failed (${r.status})`, true);
-  } catch { setStatus("rename failed", true); }
-});
-$("close").addEventListener("click", async () => {
-  const id = $("sessions").value;
-  if (!id) return;
-  if (!confirm("Close this session? The tmux pane is killed and pi exits.")) return;
-  try {
-    await fetch(`/sessions/${encodeURIComponent(id)}/close?token=${encodeURIComponent(TOKEN)}`, { method: "POST" });
-    if (ws) { try { ws.close(); } catch {} ws = null; currentSession = null; term.reset(); }
-    refreshSessions();
-  } catch {}
-});
 setInterval(refreshSessions, 10000);
-$("sessions").addEventListener("change", (e) => { if (e.target.value) openStream(e.target.value); });
 // Binary frame = key object (the WS frame kind is the protocol; typed text
 // is always a text frame, so this can never be mistaken for typed input).
 document.addEventListener("click", (e) => {
@@ -377,6 +468,7 @@ $("send").addEventListener("click", sendComposer);
 // contract is unchanged. matchCommands/buildCompletion come from
 // commands.js (pure, unit-tested in test/bridge.test.mjs).
 import { matchCommands, buildCompletion } from "./commands.js";
+import { classifyFrame } from "./frames.js";
 let cmds = [];      // [{name, description, argumentHint}] — cached from /api/commands
 let cmdSel = 0;     // highlighted row in the dropdown
 async function loadCommands() {
