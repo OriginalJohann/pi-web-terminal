@@ -24,18 +24,29 @@
 //   WS     /stream?token=&session=  token auth; screen frames out, input in
 //
 // Auth: single shared secret in ~/.pi/mirror/token (created 0600 on first start).
-// Plain HTTP is intentional: LAN is reached through WireGuard/FritzBox tunnel.
+// Plain HTTP is the default: LAN is reached through WireGuard/FritzBox tunnel.
+// Optional TLS: set MIRROR_TLS_CERT + MIRROR_TLS_KEY to existing files to serve
+// over https (the web UI switches to wss: automatically). /auth is rate-limited
+// (5 failures -> 30 s lockout per IP) to stop brute-forcing the shared password.
+// A CSP is sent on all web-UI responses (no external resources).
+//
+// This file is the thin HTTP/WS router. The session registry + capture loop
+// live in registry.mjs, auth (secret file + rate limiting) in auth.mjs, and
+// tmux execution in tmux.mjs — so the router stays readable and the state is
+// importable/testable in isolation (no build step, no new deps).
 
+import { originalError } from "./log.mjs"; // must be imported first: redirects console.* to bridge.log at load time
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import crypto from "node:crypto";
 import fs from "node:fs";
-import { execFile } from "node:child_process";
+import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
-import { normalizeScreen, diffScreen } from "./screen.mjs";
 import { buildCommandList } from "./commands.mjs";
+import { findTmuxBin, tmuxExec } from "./tmux.mjs";
+import { initAuth, currentSecret, checkAuth, resolveTokenFile } from "./auth.mjs";
+import { registry, broadcast, sessionPublic, sharedSessions, broadcastSessions, startCapture, stopCapture, sendFullFrame, registerSession, startLivenessSweep } from "./registry.mjs";
 
 // Port must be in networking.firewall.allowedTCPPorts on the NixOS host.
 const PORT = Number(process.env.MIRROR_PORT || 30840);
@@ -55,40 +66,11 @@ function getCommands() {
   commandCache.at = Date.now();
   return commandCache.list;
 }
-// MIRROR_TOKEN_FILE override lets tests run against a throwaway token; the
-// default is the real shared-password file (~/.pi/mirror/token).
-const TOKEN_FILE = process.env.MIRROR_TOKEN_FILE || path.join(os.homedir(), ".pi", "mirror", "token");
 const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "web");
-const CAPTURE_INTERVAL_MS = 150;
-
-// ---------------------------------------------------------------- token file
-// The shared password IS the file content (~/.pi/mirror/token). Read on every
-// check so the user can change the password live: just overwrite the file,
-// no bridge restart needed. Created with a random value only if the file is
-// missing entirely; an existing empty file means "password not set yet".
-function initSecretFile() {
-  fs.mkdirSync(path.dirname(TOKEN_FILE), { recursive: true });
-  try {
-    fs.accessSync(TOKEN_FILE);
-    const t = fs.readFileSync(TOKEN_FILE, "utf8").trim();
-    if (t.length >= 4) return;
-    console.warn(`[bridge] WARNING: password file ${TOKEN_FILE} is empty — auth is disabled until you set a password there.`);
-  } catch (e) {
-    if (e.code === "ENOENT") {
-      const t = crypto.randomBytes(24).toString("hex");
-      fs.writeFileSync(TOKEN_FILE, t + "\n", { mode: 0o600 });
-      console.log(`[bridge] created new auth token in ${TOKEN_FILE}`);
-    }
-  }
-}
-function currentSecret() {
-  try {
-    const t = fs.readFileSync(TOKEN_FILE, "utf8").trim();
-    if (t.length >= 4) return t;
-  } catch {}
-  return null;
-}
-initSecretFile();
+// The shared-password file path (for logging); the auth logic itself lives in
+// auth.mjs (initAuth/currentSecret/checkAuth).
+const TOKEN_FILE = resolveTokenFile();
+initAuth();
 
 // ---------------------------------------------------------------- nerd font
 // The web terminal needs a font with Nerd Font icon codepoints (pi's TUI icons).
@@ -112,37 +94,6 @@ function serveFont(res, kind) {
   res.end(data);
 }
 
-// ---------------------------------------------------------------- tmux binary
-// NixOS: tmux usually only exists in the Nix store (no system PATH entry). The
-// extension passes MIRROR_TMUX (already resolved); the store scan is the fallback
-// for manually started bridges. Re-resolved if the cached path vanishes (NixOS updates).
-let tmuxBinCache = null;
-function findTmuxBin() {
-  if (tmuxBinCache) {
-    try { if (fs.existsSync(tmuxBinCache)) return tmuxBinCache; } catch {}
-    tmuxBinCache = null; // vanished — re-resolve
-  }
-  const envBin = process.env.MIRROR_TMUX;
-  if (envBin && path.isAbsolute(envBin)) return (tmuxBinCache = envBin);
-  for (const dir of (process.env.PATH || "").split(":")) {
-    if (!dir) continue;
-    const p = path.join(dir, "tmux");
-    try { if (fs.existsSync(p)) return (tmuxBinCache = p); } catch {}
-  }
-  try {
-    const dirs = fs.readdirSync("/nix/store").filter((n) => n.includes("-tmux-"));
-    for (const n of dirs.sort()) {
-      const p = path.join("/nix/store", n, "bin", "tmux");
-      if (fs.existsSync(p)) return (tmuxBinCache = p);
-    }
-  } catch {}
-  return "tmux"; // last resort: let ENOENT surface
-}
-
-// ------------------------------------------------------------ registry
-// id -> { id, tmuxTarget, cwd, sessionFile, pid, shared, createdAt }
-const registry = new Map();
-
 // --------------------------------------------------------------- helpers
 function sendJson(res, code, obj) {
   res.writeHead(code, { "content-type": "application/json" });
@@ -151,16 +102,19 @@ function sendJson(res, code, obj) {
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
-    let data = "";
+    let size = 0;
+    const chunks = [];
     req.on("data", (c) => {
-      data += c;
-      if (data.length > 1e6) {
+      size += c.length;
+      if (size > 1e6) {
         reject(new Error("body too large"));
         req.removeAllListeners("data");
         req.destroy();
+        return;
       }
+      chunks.push(c);
     });
-    req.on("end", () => resolve(data));
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
     req.on("error", reject);
   });
 }
@@ -170,64 +124,27 @@ function isLoopback(req) {
   return a === "127.0.0.1" || a === "::1";
 }
 
-// A registered session carries tmuxSocket (full path, used with `tmux -S`) or
-// null for the default socket, plus tmuxTarget ("session" or "session:win.pane").
-function tmuxBase(s) {
-  return s.tmuxSocket ? ["-S", s.tmuxSocket] : [];
-}
-
-function tmuxExec(s, args, { timeout = 5000 } = {}) {
-  return new Promise((resolve, reject) => {
-    execFile(findTmuxBin(), [...tmuxBase(s), ...args], { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) reject(Object.assign(new Error(stderr?.trim() || err.message), { code: err.code }));
-      else resolve(stdout);
-    });
-  });
-}
-
 // --------------------------------------------------------------- HTTP
-const server = http.createServer(async (req, res) => {
+// The request handler is a named function so it can be served by either a
+// plain-HTTP server (the default) or a TLS server (optional, see below).
+async function requestHandler(req, res) {
   try {
     const url = new URL(req.url, "http://x");
     const p = url.pathname;
 
     if (req.method === "POST" && p === "/auth") {
       const body = JSON.parse(await readBody(req) || "{}");
-      const secret = currentSecret();
-      if (secret && body.password === secret) sendJson(res, 200, { token: secret });
-      else sendJson(res, 401, { error: "wrong password" });
+      const r = checkAuth(req.socket.remoteAddress, body.password);
+      sendJson(res, r.code, r.body);
       return;
     }
 
     if (p === "/sessions" && req.method === "POST" && isLoopback(req)) {
       const body = JSON.parse(await readBody(req) || "{}");
       if (!body.id || !body.tmuxTarget) return sendJson(res, 400, { error: "id and tmuxTarget required" });
-      // tmuxSocket is passed to `tmux -S` as a socket path; a relative value
-      // would be resolved against the bridge CWD, letting a local process
-      // point the bridge at an unintended tmux server. Absolute or absent only.
-      if (body.tmuxSocket != null && (typeof body.tmuxSocket !== "string" || !path.isAbsolute(body.tmuxSocket)))
-        return sendJson(res, 400, { error: "tmuxSocket must be an absolute path" });
-      // A POST is a (re-)registration. `shared` is only set on FIRST
-      // registration; on re-registration (keep-alive / bridge-restart
-      // recovery) the existing flag is preserved — explicit share/unshare is
-      // PATCH-only (the extension re-POSTs every 60s; without this it would
-      // clobber a handover's shared:true).
-      // First registration is opt-in: shared only if explicitly true (the
-      // extension always sends the flag; omitting it used to default to
-      // shared, which auto-published any local registration).
-      const prev = registry.get(body.id);
-      const shared = prev ? prev.shared : body.shared === true;
-      registry.set(body.id, {
-        id: body.id,
-        name: body.name || "",
-        tmuxTarget: body.tmuxTarget,
-        tmuxSocket: body.tmuxSocket || null,
-        cwd: body.cwd || "",
-        sessionFile: body.sessionFile || "",
-        pid: body.pid || null,
-        shared,
-        createdAt: prev ? prev.createdAt : Date.now(),
-      });
+      const s = registerSession(body.id, body);
+      if (!s) return sendJson(res, 400, { error: "tmuxSocket must be an absolute path" });
+      broadcastSessions(); // registration change → push to connected clients
       sendJson(res, 200, { ok: true });
       return;
     }
@@ -249,18 +166,27 @@ const server = http.createServer(async (req, res) => {
         const body = JSON.parse(await readBody(req) || "{}");
         if ("shared" in body) s.shared = !!body.shared;
         if (typeof body.name === "string") s.name = body.name;
+        broadcastSessions(); // shared flag / name changed → push to clients
         sendJson(res, 200, { ok: true });
         return;
       }
       if (req.method === "DELETE" && isLoopback(req)) {
-        registry.delete(id);
+        const s = registry.get(id);
+        if (s) {
+          // drop the registration and tear down its capture loop; connected
+          // clients are closed (they are watching a session that no longer
+          // exists)
+          registry.delete(id);
+          stopCapture(s);
+          for (const ws of s.clients) if (ws.readyState === WebSocket.OPEN) ws.close(1000, "session deleted");
+        }
         sendJson(res, 200, { ok: true });
         return;
       }
       if (req.method === "GET" && isLoopback(req)) {
         const s = registry.get(id);
         if (!s) return sendJson(res, 404, { error: "no such session" });
-        sendJson(res, 200, s);
+        sendJson(res, 200, sessionPublic(s));
         return;
       }
     }
@@ -282,6 +208,14 @@ const server = http.createServer(async (req, res) => {
       // liveness sweep would have dropped it anyway.
       try { await tmuxExec(s, ["kill-pane", "-t", s.tmuxTarget]); } catch {}
       registry.delete(closeId);
+      // the pane is (being) killed: tell the connected clients and stop the
+      // capture loop (the capture loop would also detect the dead pane and
+      // send {type:"closed"}, but we send it ourselves so it is prompt and
+      // the loop cannot race the deletion)
+      broadcast(s, JSON.stringify({ type: "closed", reason: "tmux session ended" }));
+      stopCapture(s);
+      for (const ws of s.clients) if (ws.readyState === WebSocket.OPEN) ws.close(1000, "tmux session ended");
+      broadcastSessions(); // session left the shared list
       sendJson(res, 200, { ok: true });
       return;
     }
@@ -289,7 +223,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && p === "/sessions") {
       const secret = currentSecret();
       if (!secret || url.searchParams.get("token") !== secret) return sendJson(res, 401, { error: "bad token" });
-      sendJson(res, 200, { sessions: [...registry.values()].filter((s) => s.shared) });
+      sendJson(res, 200, { sessions: sharedSessions() });
       return;
     }
 
@@ -321,11 +255,19 @@ const server = http.createServer(async (req, res) => {
       const fp = path.join(WEB_DIR, path.normalize(f).replace(/^(\.\.[/\\])+/, ""));
       if (fp.startsWith(WEB_DIR) && fs.existsSync(fp) && fs.statSync(fp).isFile()) {
         const ext = path.extname(fp);
-        const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
+        const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml" };
         // html revalidates every load: the page ships new UI (dropdown, …)
         // and a cached copy would silently miss the new /api/* endpoints of
         // a restarted bridge. .js/.css change with the page, revalidated too.
-        res.writeHead(200, { "content-type": types[ext] || "application/octet-stream", "cache-control": "no-cache" });
+        // The UI references no external resources; the CSP keeps it that way
+        // (the inline <style> block needs 'unsafe-inline'; the favicon/PWA icon
+        // is a self-hosted /icon.svg, the manifest is /manifest.json).
+        const csp = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'data:' 'self'; connect-src 'self';";
+        res.writeHead(200, {
+          "content-type": types[ext] || "application/octet-stream",
+          "cache-control": "no-cache",
+          "content-security-policy": csp,
+        });
         res.end(fs.readFileSync(fp));
         return;
       }
@@ -335,7 +277,8 @@ const server = http.createServer(async (req, res) => {
   } catch (e) {
     sendJson(res, 500, { error: String(e.message) });
   }
-});
+}
+const server = http.createServer(requestHandler);
 
 // --------------------------------------------------------------- WS /stream
 // maxPayload caps a single WS text frame at 64 KB. The default (100 MiB) lets
@@ -351,44 +294,13 @@ wss.on("connection", (ws, req) => {
   const s = registry.get(url.searchParams.get("session") || "");
   if (!s) return ws.close(4002, "unknown session");
 
-  let closed = false;
-  let prevLines = [];
-  let timer = null;
-  let lastSize = null;
-
-  async function tick() {
-    if (closed) return;
-    try {
-      const raw = await tmuxExec(s, ["capture-pane", "-p", "-e", "-t", s.tmuxTarget]);
-      const lines = normalizeScreen(raw);
-      const sizeM = await tmuxExec(s, ["display-message", "-p", "-t", s.tmuxTarget, "#{window_width}x#{window_height}"])
-        .then((o) => o.trim().split("\n").pop()).catch(() => null);
-      const m = sizeM && sizeM.match(/^(\d+)x(\d+)$/);
-      const cols = m ? Number(m[1]) : 80;
-      const rows = m ? Number(m[2]) : lines.length;
-      const frame = diffScreen(prevLines, lines);
-      prevLines = lines;
-      if (ws.readyState !== WebSocket.OPEN) return;
-      if (!lastSize || lastSize.cols !== cols || lastSize.rows !== rows) {
-        ws.send(JSON.stringify({ type: "size", cols, rows }));
-        lastSize = { cols, rows };
-      }
-      if (frame) ws.send(frame);
-    } catch (e) {
-      // capture failed: tmux server/session is gone -> notify, stop, close socket
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "closed", reason: "tmux session ended" }));
-      }
-      stop();
-      setTimeout(() => { if (ws.readyState === WebSocket.OPEN) ws.close(1000, "tmux session ended"); }, 100);
-    }
-  }
-
-  function stop() {
-    if (closed) return;
-    closed = true;
-    if (timer) clearInterval(timer);
-  }
+  // Join this session's client set; the capture loop is per session (started
+  // below if none is running), so N phones cost one capture per 150 ms.
+  s.clients.add(ws);
+  startCapture(s);
+  // Fresh client: its terminal is empty (the client resets on connect), so
+  // send the whole current screen before the normal diff frames continue.
+  sendFullFrame(s);
 
   // input from browser, two frame kinds (the WS protocol kind is the
   // discriminator, so no content sniffing):
@@ -411,7 +323,7 @@ wss.on("connection", (ws, req) => {
     altenter: "M-Enter", up: "Up", down: "Down", left: "Left", right: "Right",
   };
   ws.on("message", (msg, isBinary) => {
-    if (closed) return;
+    if (ws.readyState !== WebSocket.OPEN) return;
     if (isBinary) {
       // toolbar key objects (JSON); the toolbar is the only binary sender,
       // anything malformed is dropped (not typed)
@@ -426,34 +338,91 @@ wss.on("connection", (ws, req) => {
     enqueue(["send-keys", "-l", "-t", s.tmuxTarget, msg.toString()]);
   });
 
-  ws.on("close", stop);
-  ws.on("error", stop);
-
-  // initial probe then steady interval
-  tick().then(() => {
-    if (!closed) timer = setInterval(tick, CAPTURE_INTERVAL_MS);
-  });
+  ws.on("close", () => leaveSession(s, ws));
+  ws.on("error", () => leaveSession(s, ws));
 });
+
+// A client left the session: remove it from the client set; stop the capture
+// loop once the last client is gone (no work needed while no one is
+// watching — the next connection does a fresh full-screen capture).
+function leaveSession(s, ws) {
+  s.clients.delete(ws);
+  if (s.clients.size === 0) stopCapture(s);
+}
 
 
 // liveness sweep: drop registrations whose tmux pane no longer exists
-// (covers hard-killed panes where pi's session_shutdown never fired)
-setInterval(async () => {
-  for (const s of [...registry.values()]) {
-    try {
-      await tmuxExec(s, ["has-session", "-t", s.tmuxTarget]);
-    } catch {
-      registry.delete(s.id);
-      console.log(`[bridge] dropped dead session ${s.id}`);
-    }
-  }
-}, 30000).unref();
+// (covers hard-killed panes where pi's session_shutdown never fired). The
+// interval is unref'd so it does not keep the process alive on shutdown.
+startLivenessSweep(registry, tmuxExec).unref();
 
-server.listen(PORT, "0.0.0.0", () => {
+// ---------------------------------------------------------------- startup validation
+// The bridge is useful for the static UI + auth even if tmux is missing, so
+// this validates and warns rather than aborting — but a clear message beats
+// a mysterious capture failure every 150 ms.
+function validateStartup() {
+  const tmux = findTmuxBin();
+  if (tmux === "tmux" || !fs.existsSync(tmux)) {
+    console.warn(`[bridge] WARNING: tmux not found (resolved to ${tmux}) — capture will fail until tmux is on PATH or MIRROR_TMUX is set`);
+  }
+}
+validateStartup();
+
+// ---------------------------------------------------------------- listen (plain HTTP or TLS)
+// Plain HTTP is the default and the intended setup (LAN reached through
+// WireGuard/FritzBox). If MIRROR_TLS_CERT and MIRROR_TLS_KEY are set to
+// existing files, serve over TLS instead — the web UI already switches to
+// wss: when the page is loaded over https, so no client change is needed.
+//
+// The HTTP request handler always runs on `server` (the http.Server). For TLS,
+// a tls.Server terminates the handshake and hands each decrypted socket to the
+// http server via `secureConnection` → `server.emit("connection", socket)`. The
+// WebSocket upgrade flows through the same http server, so the wss (attached to
+// `server`) works unchanged over TLS.
+let listenServer = server;
+if (process.env.MIRROR_TLS_CERT && process.env.MIRROR_TLS_KEY) {
+  if (!fs.existsSync(process.env.MIRROR_TLS_CERT) || !fs.existsSync(process.env.MIRROR_TLS_KEY)) {
+    // Boot-fatal: write to the real stderr (not the log stream) so the
+    // extension's pipe captures it and it stays in bridge.log even before the
+    // log stream could have been set up.
+    originalError(`[bridge] FATAL: MIRROR_TLS_CERT or MIRROR_TLS_KEY does not point to an existing file`);
+    process.exit(1);
+  }
+  listenServer = tls.createServer({
+    cert: fs.readFileSync(process.env.MIRROR_TLS_CERT),
+    key: fs.readFileSync(process.env.MIRROR_TLS_KEY),
+  });
+  listenServer.on("secureConnection", (socket) => {
+    server.emit("connection", socket);
+  });
+}
+
+// Graceful shutdown: stop the capture loops, close the WS connections (so the
+// phone sees a clean "closed" instead of a dropped socket), and exit. The
+// extension never kills the bridge, so this is for NixOS updates / user
+// restarts.
+let shutdownStarted = false;
+function shutdown() {
+  if (shutdownStarted) return;
+  shutdownStarted = true;
+  console.log("[bridge] shutting down");
+  for (const s of [...registry.values()]) {
+    stopCapture(s);
+    for (const ws of s.clients) if (ws.readyState === WebSocket.OPEN) ws.close(1000, "bridge shutting down");
+  }
+  listenServer.close(() => process.exit(0));
+  // Safety net: if connections keep the server open, exit after 2 s.
+  setTimeout(() => process.exit(0), 2000).unref();
+}
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
+
+listenServer.listen(PORT, "0.0.0.0", () => {
   const nets = os.networkInterfaces();
   const ips = Object.values(nets).flat().filter((i) => i.family === "IPv4" && !i.internal).map((i) => i.address);
-  console.log(`[bridge] pi-web-terminal bridge listening on 0.0.0.0:${PORT}`);
-  ips.forEach((ip) => console.log(`[bridge] LAN URL: http://${ip}:${PORT}`));
+  const proto = listenServer === server ? "http" : "https";
+  console.log(`[bridge] pi-web-terminal bridge listening on 0.0.0.0:${PORT} (${proto})`);
+  ips.forEach((ip) => console.log(`[bridge] LAN URL: ${proto}://${ip}:${PORT}`));
   console.log(`[bridge] serving from ${WEB_DIR} (script dir: ${path.dirname(fileURLToPath(import.meta.url))})`);
   console.log(`[bridge] auth token file: ${TOKEN_FILE}`);
 });

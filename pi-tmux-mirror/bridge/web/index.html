@@ -4,29 +4,53 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>pi mirror</title>
-<!-- Favicon: inline SVG matching the app (dark tile, terminal-green π, mirror
-     arrow). Data URI so no separate file is needed and no placeholder shows. -->
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230b0e14'/%3E%3Crect x='5' y='5' width='54' height='54' rx='9' fill='%2311151f' stroke='%231e2533'/%3E%3Cg fill='none' stroke='%2322c55e' stroke-width='4.5' stroke-linecap='round'%3E%3Cpath d='M25 19v2'/%3E%3Cpath d='M18 23h28'/%3E%3Cpath d='M27 23v20'/%3E%3Cpath d='M41 23v18q0 4 5 3'/%3E%3C/g%3E%3Cg fill='none' stroke='%23e2e8f0' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 50h20m0 0l-5-4m5 4l-5 4'/%3E%3Cpath d='M43 56H23m0 0l5-4m-5 4l5 4'/%3E%3C/g%3E%3C/svg%3E">
+<!-- PWA: installable on a phone home screen (manifest + icon). The icon is the
+     same SVG that was the inline favicon (dark tile, terminal-green π, mirror
+     arrow), now a real file. Apple PWA meta tags enable iOS "Add to Home
+     Screen" (iOS 14.3+ renders the SVG icon; no PNG needed). -->
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<meta name="theme-color" content="#0b0e14">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-touch-icon" href="/icon.svg">
 <link rel="stylesheet" href="./xterm.css">
 <style>
   /* Nerd Font (JetBrains Mono + icons) served by the bridge from the local
      Nix store — required for pi's TUI icon glyphs (no tofu boxes). */
   @font-face { font-family: "Nerd Mono"; src: url("/font.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
   @font-face { font-family: "Nerd Mono"; src: url("/font-bold.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
-  :root { color-scheme: dark; }
+  /* Theme tokens: every color in the UI derives from these, so a theme change
+     (e.g. a light theme later) is a flip of the values on :root, not a CSS
+     rewrite. Defaults are the current dark palette — no visual change. */
+  :root {
+    color-scheme: dark;
+    --bg: #0b0e14;
+    --bg-panel: #11151f;
+    --bg-input: #1a2130;
+    --border: #1e2533;
+    --border-strong: #2a3346;
+    --text: #e2e8f0;
+    --text-dim: #8b96ab;
+    --accent: #22c55e;
+    --accent-blue: #3b82f6;
+    --danger: #f87171;
+  }
   * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; background: #0b0e14; color: #e2e8f0;
+  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text);
                font-family: system-ui, sans-serif; }
   #app { display: flex; flex-direction: column; height: 100%; }
   header { display: flex; align-items: center; gap: 8px; padding: 6px 10px;
-            background: #11151f; border-bottom: 1px solid #1e2533; font-size: 14px; }
+            background: var(--bg-panel); border-bottom: 1px solid var(--border); font-size: 14px; }
   header .title { font-weight: 600; }
   header .spacer { flex: 1; }
-  select, button, input { background: #1a2130; color: #e2e8f0; border: 1px solid #2a3346;
+  select, button, input { background: var(--bg-input); color: var(--text); border: 1px solid var(--border-strong);
                            border-radius: 6px; padding: 5px 8px; font-size: 14px; }
   button { cursor: pointer; }
+  /* #24304a: pressed-button shade — not a theme token, so it stays a literal
+     (the 10 tokens above cover the structural colors; this is a one-off). */
   button:active { background: #24304a; }
-  #close { color: #f87171; border-color: #4a2530; }
+  #close { color: var(--danger); border-color: #4a2530; }
   /* Width is fit to the pane cols by auto-fitFont() (no horizontal scroll);
      vertical keeps overflow:auto so a tall phone pane (e.g. 100 rows) can
      scroll when it is taller than the viewport. */
@@ -34,12 +58,12 @@
   /* Composer: the ONLY writing input. Tapping the terminal never opens a
      keyboard (xterm runs with disableStdin), so this is where typed text
      enters — check it, edit it, then Send it to the terminal. */
-  #composer-wrap { display: flex; gap: 6px; padding: 6px 8px; background: #11151f;
-                    border-top: 1px solid #1e2533; }
-  #composer { flex: 1; min-height: 38px; max-height: 120px; resize: none; background: #1a2130;
-              color: #e2e8f0; border: 1px solid #2a3346; border-radius: 6px; padding: 8px;
+  #composer-wrap { display: flex; gap: 6px; padding: 6px 8px; background: var(--bg-panel);
+                    border-top: 1px solid var(--border); }
+  #composer { flex: 1; min-height: 38px; max-height: 120px; resize: none; background: var(--bg-input);
+              color: var(--text); border: 1px solid var(--border-strong); border-radius: 6px; padding: 8px;
               font: 14px/1.4 ui-monospace, "Cascadia Code", Menlo, monospace; }
-  #composer:focus { outline: none; border-color: #3b82f6; }
+  #composer:focus { outline: none; border-color: var(--accent-blue); }
   /* Slash-command autocomplete: a small custom <ul> under the header (above
      the composer), not <datalist> — datalist can't show description + arg
      hint per row and can't complete on Tab without focus loss on mobile.
@@ -47,27 +71,36 @@
      completion path (Tab is a bonus for hardware keyboards). */
   #cmds { position: fixed; left: 0; right: 0; /* sits above the toolbar (≈48px) + safe area */
            bottom: calc(48px + env(safe-area-inset-bottom)); z-index: 20;
-           background: #11151f; border-top: 1px solid #2a3346;
+           background: var(--bg-panel); border-top: 1px solid var(--border-strong);
            max-height: 180px; overflow-y: auto; }
   #cmds li { display: flex; align-items: baseline; gap: 8px; padding: 6px 10px;
-             font-size: 13px; cursor: pointer; border-bottom: 1px solid #1a2130; }
-  #cmds li.sel { background: #1a2130; }
-  #cmds li .nm { font-family: ui-monospace, monospace; color: #22c55e; }
-  #cmds li .ds { color: #8b96ab; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #cmds li .hint { margin-left: auto; color: #8b96ab; font-family: ui-monospace, monospace; flex: 0 0 auto; }
+             font-size: 13px; cursor: pointer; border-bottom: 1px solid var(--bg-input); }
+  #cmds li.sel { background: var(--bg-input); }
+  #cmds li .nm { font-family: ui-monospace, monospace; color: var(--accent); }
+  #cmds li .ds { color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #cmds li .hint { margin-left: auto; color: var(--text-dim); font-family: ui-monospace, monospace; flex: 0 0 auto; }
   #send { flex: 0 0 auto; padding: 8px 14px; font-size: 13px; font-weight: 600; }
   #toolbar { display: flex; gap: 6px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
-             background: #11151f; border-top: 1px solid #1e2533; }
+             background: var(--bg-panel); border-top: 1px solid var(--border); }
   #toolbar button { flex: 1; max-width: 90px; padding: 10px 0; font-size: 13px; font-weight: 600; }
   #login { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
-            background: #0b0e14; z-index: 10; }
+            background: var(--bg); z-index: 10; }
   #login .box { width: min(90vw, 320px); }
   #login input { width: 100%; padding: 10px; font-size: 16px; margin-bottom: 10px; }
   #login button { width: 100%; padding: 10px; font-size: 16px; }
-  #login .err { color: #f87171; font-size: 13px; min-height: 16px; }
+  #login .err { color: var(--danger); font-size: 13px; min-height: 16px; }
   .hidden { display: none !important; }
-  #status { font-size: 12px; color: #8b96ab; }
-  #status.bad { color: #f87171; }
+  #status { font-size: 12px; color: var(--text-dim); }
+  #status.bad { color: var(--danger); }
+  /* Connection status dot (before #status): green = WS open, amber =
+     reconnecting, red = disconnected. Set by JS via the .open/.reconnecting
+     / .down classes. */
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
+  .dot.open { background: var(--accent); }
+  /* amber is a one-off for the "reconnecting" state — not a structural theme
+     token (the 10 tokens cover the app's palette). */
+  .dot.reconnecting { background: #f59e0b; }
+  .dot.down { background: var(--danger); }
 </style>
 </head>
 <body>
@@ -88,6 +121,7 @@
     <button id="rename" title="rename the selected session">✎</button>
     <button id="close" title="close (kill) the selected session">✕</button>
     <div class="spacer"></div>
+    <span class="dot down" id="dot"></span>
     <span id="status"></span>
   </header>
   <div id="term-wrap"><div id="term"></div></div>
@@ -235,6 +269,10 @@ let currentSession = null;
 let reconnectTimer = null, reconnectAttempts = 0;
 
 function setStatus(t, bad) { $("status").textContent = t; $("status").className = bad ? "bad" : ""; }
+// Connection status dot (before #status): green when the WS is open, amber
+// while reconnecting, red when disconnected. Mirrors the ws.onopen/onclose
+// state, so it is always consistent with the status text.
+function setDot(state) { $("dot").className = "dot " + state; }
 
 function openStream(id) {
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
@@ -243,7 +281,7 @@ function openStream(id) {
   term.reset();
   const proto = location.protocol === "https:" ? "wss" : "ws";
   ws = new WebSocket(`${proto}://${location.host}/stream?token=${encodeURIComponent(TOKEN)}&session=${encodeURIComponent(id)}`);
-  ws.onopen = () => { reconnectAttempts = 0; setStatus("connected"); };
+  ws.onopen = () => { reconnectAttempts = 0; setStatus("connected"); setDot("open"); };
   ws.onmessage = (ev) => {
     const t = typeof ev.data;
     if (t === "string") {
@@ -251,6 +289,7 @@ function openStream(id) {
         const m = JSON.parse(ev.data);
         if (m.type === "size") { term.resize(m.cols, m.rows); fitFontTo(m.cols); return; }
         if (m.type === "closed") { setStatus(m.reason || "closed", true); term.write(`\r\n\x1b[31m${m.reason || "closed"}\x1b[0m`); return; }
+        if (m.type === "sessions") { renderSessions(m.sessions); return; }
       }
       // otherwise: ANSI diff frame
       term.write(ev.data);
@@ -259,21 +298,20 @@ function openStream(id) {
   ws.onclose = (e) => {
     if (!ws) return; ws = null;
     if (currentSession !== id) return; // superseded by a manual switch
-    if (reconnectAttempts >= 5) { setStatus("reconnect failed — tap ⟳", true); return; }
+    if (reconnectAttempts >= 5) { setStatus("reconnect failed — tap ⟳", true); setDot("down"); return; }
     const delay = Math.min(30000, 2000 * Math.pow(2, reconnectAttempts));
     reconnectAttempts++;
     setStatus(`disconnected — retry ${reconnectAttempts}/5`);
+    setDot("reconnecting");
     reconnectTimer = setTimeout(() => openStream(id), delay);
   };
-  ws.onerror = () => setStatus("error", true);
+  ws.onerror = () => { setStatus("error", true); setDot("down"); }
 }
 
-async function refreshSessions() {
-  let r;
-  try { r = await fetch(`/sessions?token=${encodeURIComponent(TOKEN)}`); } catch { return; }
-  if (r.status === 401) return showLogin();
-  const data = await r.json();
-  const sessions = data.sessions;
+// Render the shared-session list (from GET /sessions or the pushed
+// {type:"sessions"} WS frame — same shape). Switches the stream to the first
+// session when the current one is no longer listed (it was closed/deleted).
+function renderSessions(sessions) {
   const sel = $("sessions");
   const prev = currentSession;
   sel.innerHTML = "";
@@ -287,6 +325,13 @@ async function refreshSessions() {
   if (!sessions.length) { sel.innerHTML = "<option value=''></option>"; sel.options[0].textContent = "(none)"; }
   const want = prev && sessions.some((s) => s.id === prev) ? prev : sessions[0] && sessions[0].id;
   if (want && want !== currentSession) openStream(want);
+}
+async function refreshSessions() {
+  let r;
+  try { r = await fetch(`/sessions?token=${encodeURIComponent(TOKEN)}`); } catch { return; }
+  if (r.status === 401) return showLogin();
+  const data = await r.json();
+  renderSessions(data.sessions);
 }
 $("refresh").addEventListener("click", refreshSessions);
 $("rename").addEventListener("click", async () => {

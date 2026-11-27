@@ -7,6 +7,7 @@
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import net from "node:net";
+import https from "node:https";
 import path from "node:path";
 import os from "node:os";
 import fs from "node:fs";
@@ -31,6 +32,38 @@ function freePort() {
       const port = srv.address().port;
       srv.close(() => resolve(port));
     });
+  });
+}
+
+// HTTPS GET returning {status, body}. fetch() does not honour rejectUnauthorized
+// in this Node build, so use the https module directly for self-signed certs.
+function httpsGet(host, port, pathname) {
+  return new Promise((resolve, reject) => {
+    const res = https.get({ hostname: host, port, path: pathname, rejectUnauthorized: false }, (r) => {
+      let body = "";
+      r.on("data", (d) => (body += d));
+      r.on("end", () => resolve({ status: r.statusCode, body }));
+    });
+    res.on("error", reject);
+  });
+}
+
+// HTTPS JSON request (POST for session registration on the TLS bridge).
+function httpsJson(host, port, method, pathname, body) {
+  return new Promise((resolve, reject) => {
+    const payload = body ? JSON.stringify(body) : undefined;
+    const req = https.request({
+      hostname: host, port, path: pathname, method,
+      rejectUnauthorized: false,
+      headers: payload ? { "content-type": "application/json", "content-length": Buffer.byteLength(payload) } : undefined,
+    }, (r) => {
+      let b = "";
+      r.on("data", (d) => (b += d));
+      r.on("end", () => resolve({ status: r.statusCode, json: b ? JSON.parse(b) : null }));
+    });
+    req.on("error", reject);
+    if (payload) req.write(payload);
+    req.end();
   });
 }
 
@@ -61,17 +94,21 @@ const httpJson = (port, method, p, body) =>
 
 // Connect a WS stream to `id`; resolve with a client whose .text() is the
 // accumulated frame content (frames carry cursor-move CSI codes, so compare
-// against raw substrings of what the pane echoes).
+// against raw substrings of what the pane echoes). sessions() is the
+// accumulated shared-session list from {type:"sessions"} frames (the push
+// that replaced the web UI's 10 s poll).
 function stream(port, token, id) {
   const w = new WebSocket(`ws://127.0.0.1:${port}/stream?token=${token}&session=${encodeURIComponent(id)}`);
   let buf = "";
   let size = null;
   let closedMsg = null;
+  let sessions = null;
   const client = {
     w,
     text: () => buf,
     size: () => size,
     closed: () => closedMsg,
+    sessions: () => sessions,
   };
   w.on("message", (d) => {
     const s = d.toString();
@@ -79,6 +116,7 @@ function stream(port, token, id) {
       const m = JSON.parse(s);
       if (m.type === "size") size = m;
       if (m.type === "closed") closedMsg = m.reason;
+      if (m.type === "sessions") sessions = m.sessions;
       return;
     }
     buf += s;
@@ -87,6 +125,17 @@ function stream(port, token, id) {
     w.on("open", () => resolve(client));
     w.on("error", (e) => reject(new Error(`ws: ${e.message}`)));
     setTimeout(() => reject(new Error("ws open timeout")), 5000);
+  });
+}
+
+// Connect a WS stream to `id` that the server is expected to reject; resolve
+// with the close {code, reason} (the ws lib emits close as (code, reason)).
+function streamClose(port, token, id) {
+  const w = new WebSocket(`ws://127.0.0.1:${port}/stream?token=${token}&session=${encodeURIComponent(id)}`);
+  return new Promise((resolve, reject) => {
+    w.on("close", (code, reason) => resolve({ code, reason }));
+    w.on("error", (e) => reject(new Error(`ws: ${e.message}`)));
+    setTimeout(() => reject(new Error("ws close timeout")), 5000);
   });
 }
 
@@ -222,6 +271,34 @@ async function main() {
     "list is cached within the TTL (manifest mutation not re-read)");
   try { fs.rmSync(testHome, { recursive: true, force: true }); } catch {}
 
+  // ---- /auth: the web UI's only login path (token from the throwaway file)
+  const authOk = await httpJson(port, "POST", "/auth", { password: token });
+  assert(authOk.status === 200 && authOk.json.token === token, "/auth with correct password returns 200 + token");
+  const authBad = await httpJson(port, "POST", "/auth", { password: "definitely-wrong" });
+  assert(authBad.status === 401, "/auth with wrong password must be 401");
+  // rate limiting: 5 failures from the same IP -> lockout (429), even for the
+  // correct password (the point is to stop brute force, not to judge the
+  // password). The lockout lasts 30 s; the test doesn't need /auth after this.
+  for (let i = 1; i <= 4; i++) {
+    const r = await httpJson(port, "POST", "/auth", { password: "definitely-wrong" });
+    assert(r.status === 401, `/auth failure ${i + 1} must be 401`);
+  }
+  const authLocked = await httpJson(port, "POST", "/auth", { password: token });
+  assert(authLocked.status === 429, "/auth must be locked out (429) after 5 failures");
+  // CSP on the web UI (the page ships no external resources; the inline
+  // script/style blocks are the only exception)
+  const uiRes = await fetch(`http://127.0.0.1:${port}/`);
+  assert(uiRes.status === 200, "GET / serves the UI");
+  const csp = uiRes.headers.get("content-security-policy");
+  assert(csp && csp.includes("default-src 'self'"), "GET / carries a CSP header (default-src 'self')");
+
+  // ---- WS auth gate: bad token / unknown session are rejected with close codes
+  // (the ws lib delivers the close reason as a Buffer — normalize before comparing)
+  const closeBadTok = await streamClose(port, "definitely-wrong", "pi:whatever");
+  assert(closeBadTok.code === 4001 && closeBadTok.reason.toString() === "bad token", "WS bad token must close with 4001");
+  const closeUnknown = await streamClose(port, token, "pi:does-not-exist");
+  assert(closeUnknown.code === 4002 && closeUnknown.reason.toString() === "unknown session", "WS unknown session must close with 4002");
+
   // one session, two panes running `cat` (every byte we send is echoed)
   await tmux(bin, "new-session", "-d", "-s", "test", "-x", "80", "-y", "24", "cat");
   await tmux(bin, "split-window", "-t", "test", "cat");
@@ -247,6 +324,32 @@ async function main() {
   const rb = await httpJson(port, "GET", `/sessions/${encodeURIComponent(idB)}`);
   assert(rb.status === 200 && rb.json.shared === true, "re-POST preserved shared:true");
 
+  // ---- PATCH sets the shared flag explicitly (the extension's /mirror-start
+  // and /mirror-stop rely on this: a re-POST alone cannot change `shared` on
+  // an existing registration, so the flag flip must go through PATCH).
+  const patch = (id, body) =>
+    httpJson(port, "PATCH", `/sessions/${encodeURIComponent(id)}`, body);
+  const pa = await patch(idA, { shared: true });
+  assert(pa.status === 200, "PATCH {shared:true} returns 200");
+  const ra2 = await httpJson(port, "GET", `/sessions/${encodeURIComponent(idA)}`);
+  assert(ra2.status === 200 && ra2.json.shared === true, "PATCH {shared:true} flips to shared");
+  const pa2 = await patch(idA, { shared: false });
+  assert(pa2.status === 200, "PATCH {shared:false} returns 200");
+  const ra3 = await httpJson(port, "GET", `/sessions/${encodeURIComponent(idA)}`);
+  assert(ra3.status === 200 && ra3.json.shared === false, "PATCH {shared:false} flips back to unshared");
+  const pUnknown = await patch("pi:does-not-exist", { shared: true });
+  assert(pUnknown.status === 404, "PATCH on unknown session must be 404");
+
+  // ---- display name survives re-POST (the extension's keep-alive re-POSTs
+  // every 60 s with name = tmux session name; a rename set via PATCH must not
+  // be clobbered — audit finding: name was overwritten, breaking /mirror-name
+  // and the web UI rename).
+  const pn = await patch(idA, { name: "Display Name" });
+  assert(pn.status === 200, "PATCH {name} returns 200");
+  await reg(idA, { shared: false }); // re-POST (keep-alive) with name: idA
+  const ra4 = await httpJson(port, "GET", `/sessions/${encodeURIComponent(idA)}`);
+  assert(ra4.status === 200 && ra4.json.name === "Display Name", "re-POST preserved display name");
+
   // ---- tmuxSocket validation (audit finding 4)
   const rel = await httpJson(port, "POST", "/sessions", { id: "pi:rel", tmuxTarget: paneA, tmuxSocket: "relative/path" });
   assert(rel.status === 400, "relative tmuxSocket must be 400");
@@ -266,6 +369,35 @@ async function main() {
 
   const b = await stream(port, token, idB);
   assert(await waitFor(() => b.size(), 3000, "size frame B"), "size frame B");
+  // give pane B some screen content, then a second client joining it must
+  // receive the whole current screen (full frame, all lines) — the client
+  // resets its terminal on connect, so it cannot rely on diff-only frames.
+  b.w.send("B-SCREEN-MARKER");
+  assert(await waitFor(() => b.text().includes("B-SCREEN-MARKER"), 3000, "marker echo B"), "pane B screen content established");
+  const b2 = await stream(port, token, idB);
+  assert(await waitFor(() => b2.text().includes("B-SCREEN-MARKER"), 3000, "full frame on join"), "second client gets full screen on connect");
+  // ---- fan-out: one capture loop per session, not per connection.
+  // b and b2 are both connected to the same session (pane B). Type via b;
+  // b2 must see the same echo (it shares b's capture loop, not its own).
+  b.w.send("FANOUT-CHECK-42");
+  assert(await waitFor(() => b.text().includes("FANOUT-CHECK-42"), 3000, "fanout echo B"), "fanout: b sees its own input");
+  assert(await waitFor(() => b2.text().includes("FANOUT-CHECK-42"), 3000, "fanout echo b2"), "fanout: b2 sees b's input (shared capture loop)");
+  b2.w.close();
+  // ---- session events: the bridge pushes the shared-session list over the
+  // WS on registry changes instead of the client polling every 10 s.
+  // Register a NEW shared session while both clients are connected: both must
+  // receive the updated list (containing the existing shared session idB
+  // plus the new one).
+  await tmux(bin, "new-session", "-d", "-s", "evt", "-x", "80", "-y", "24", "cat");
+  const evtPanes = (await tmux(bin, "list-panes", "-t", "evt", "-F", "#{pane_id}")).stdout.trim().split("\n");
+  const idEvt = `pi:${evtPanes[0]}`;
+  await reg(idEvt, { shared: true });
+  assert(await waitFor(() => a.sessions() && a.sessions().some((s) => s.id === idB) && a.sessions().some((s) => s.id === idEvt), 3000, "sessions push"), "new registration pushed to connected clients with full shared list");
+  assert(await waitFor(() => b.sessions() && b.sessions().some((s) => s.id === idEvt), 3000, "sessions push new B"), "new registration pushed to second client too");
+  // unshare it: it must disappear from the pushed list
+  await patch(idEvt, { shared: false });
+  assert(await waitFor(() => a.sessions() && !a.sessions().some((s) => s.id === idEvt), 3000, "sessions push unshare"), "unshare pushed to connected clients");
+  await tmuxAlive(bin, "kill-session", "-t", "evt");
   // toolbar arrow key: BINARY frame {type:"key",key:"up"} -> named Up ->
   // cat echoes the CSI as ^[[A
   b.w.send(Buffer.from(JSON.stringify({ type: "key", key: "up" })));
@@ -322,10 +454,48 @@ async function main() {
   const bGone = (await httpJson(port, "GET", `/sessions/${encodeURIComponent(idB)}`)).status === 404;
   assert(bGone, "closed pane deregistered");
 
+  // ---- /close auth: token gate for non-loopback clients (the web UI path).
+  // The endpoint accepts loopback OR the shared token; this test runs from
+  // 127.0.0.1, so the token branch can only be exercised by connecting through
+  // a non-loopback local address (the phone's situation). Skipped if the
+  // machine has no non-internal IPv4 (e.g. a bare sandbox).
+  const lanIp = (Object.values(os.networkInterfaces()).flat()
+    .filter((i) => i.family === "IPv4" && !i.internal).map((i) => i.address))[0];
+  if (lanIp) {
+    const closeFromLan = (p) => fetch(`http://${lanIp}:${port}${p}`, { method: "POST" })
+      .then((r) => r.json().then((j) => ({ status: r.status, json: j })));
+    const closeBad = await closeFromLan(`/sessions/${encodeURIComponent(idA)}/close?token=definitely-wrong`);
+    assert(closeBad.status === 401, "/close with wrong token (non-loopback) must be 401");
+    const closeOk = await closeFromLan(`/sessions/${encodeURIComponent(idA)}/close?token=${token}`);
+    assert(closeOk.status === 200, "/close with correct token (non-loopback) must be 200");
+    // pane A is dead now; the stream `a` reports it on the next failed tick
+    // (before the C-c block below, so that block is replaced by this).
+    assert(await waitFor(() => a.closed() !== null, 10000, "closed after remote close"), "stream reports closed after remote close");
+  }
+
+  // ---- liveness sweep keeps LIVE sessions (30 s interval). A live session
+  // registered now must still be registered after one sweep cycle — the sweep
+  // must only drop dead panes. (Verified on tmux 3.8 that
+  // `has-session -t <paneId>` resolves pane targets; this test guards that
+  // behaviour across tmux versions — if it ever regressed, the sweep would
+  // silently drop every live session.)
+  await tmux(bin, "new-session", "-d", "-s", "sweep", "-x", "80", "-y", "24", "cat");
+  const sweepPanes = (await tmux(bin, "list-panes", "-t", "sweep", "-F", "#{pane_id}")).stdout.trim().split("\n");
+  const idSweep = `pi:${sweepPanes[0]}`;
+  await reg(idSweep);
+  // wait one full sweep cycle, then check the registration is still there
+  await new Promise((r) => setTimeout(r, 33000));
+  const sLive = await httpJson(port, "GET", `/sessions/${encodeURIComponent(idSweep)}`);
+  assert(sLive.status === 200, "live session survives the liveness sweep");
+  await tmuxAlive(bin, "kill-session", "-t", "sweep");
+
   // C-c byte (after the close test, so A is the last live pane): `cat` dies
-  // on SIGINT, the stream reports closed
-  a.w.send("\x03");
-  assert(await waitFor(() => a.closed() !== null, 5000, "closed after C-c"), "C-c byte arrives (pane dies)");
+  // on SIGINT, the stream reports closed. Only when the non-loopback close
+  // above didn't already kill the pane (no LAN IP available on this machine).
+  if (!lanIp) {
+    a.w.send("\x03");
+    assert(await waitFor(() => a.closed() !== null, 5000, "closed after C-c"), "C-c byte arrives (pane dies)");
+  }
 
   // ---- liveness sweep drops the dead session (30 s interval).
   // The server may already be gone (last pane died with C-c); kill-server
@@ -336,6 +506,132 @@ async function main() {
     35000,
     "liveness sweep",
   );
+  // ---- optional TLS (MIRROR_TLS_CERT / MIRROR_TLS_KEY) ----
+  // The FATAL path (nonexistent cert files) is always tested. The full TLS
+  // handshake is tested when openssl is available (PATH or Nix store) so a
+  // self-signed cert can be generated; otherwise it is skipped.
+  {
+    const bad = spawn(process.execPath, [SERVER], {
+      env: { ...process.env, MIRROR_PORT: String(await freePort()), MIRROR_TOKEN_FILE: tokenFile, MIRROR_HOME: testHome, MIRROR_TLS_CERT: "/nonexistent/cert.pem", MIRROR_TLS_KEY: "/nonexistent/key.pem" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    bad.on("data", (d) => (out += d));
+    bad.stderr.on("data", (d) => (out += d));
+    const code = await new Promise((r) => bad.on("exit", (c) => r(c)));
+    assert(code !== 0, "bridge must exit non-zero when the TLS cert files do not exist");
+    assert(out.includes("MIRROR_TLS_CERT"), "TLS failure is reported with a clear message");
+  }
+  const openssl = (() => {
+    for (const dir of (process.env.PATH || "").split(":")) {
+      const p = path.join(dir, "openssl");
+      try { if (fs.existsSync(p)) return p; } catch {}
+    }
+    try {
+      for (const n of fs.readdirSync("/nix/store").filter((n) => n.includes("-openssl-"))) {
+        const p = path.join("/nix/store", n, "bin", "openssl");
+        if (fs.existsSync(p)) return p;
+      }
+    } catch {}
+    return null;
+  })();
+  if (openssl) {
+    const tlsDir = fs.mkdtempSync(path.join(os.tmpdir(), "mirror-tls-"));
+    const cert = path.join(tlsDir, "cert.pem");
+    const key = path.join(tlsDir, "key.pem");
+    await execFileP(openssl, ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+      "-keyout", key, "-out", cert, "-subj", "/CN=localhost"], { timeout: 30000 });
+    const tlsPort = await freePort();
+    const tlsBridge = spawn(process.execPath, [SERVER], {
+      env: { ...process.env, MIRROR_PORT: String(tlsPort), MIRROR_TOKEN_FILE: tokenFile, MIRROR_HOME: testHome, MIRROR_TLS_CERT: cert, MIRROR_TLS_KEY: key },
+      stdio: ["ignore", "inherit", "inherit"],
+    });
+    let up = false;
+    for (let i = 0; i < 50 && !up; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      try { up = (await httpsGet("127.0.0.1", tlsPort, "/healthz")).status === 200; } catch {}
+    }
+    assert(up, "bridge starts over TLS when cert/key are set");
+    const ui = await httpsGet("127.0.0.1", tlsPort, "/");
+    assert(ui.status === 200, "GET / over TLS serves the UI");
+
+    // WS over TLS: the upgrade must flow through the TLS-terminated socket into
+    // the same http server the wss is attached to. Register a real session on the
+    // TLS bridge (it shares the same tmux socket + token file) and connect over wss.
+    await tmux("tmux", "new-session", "-d", "-s", "tls-p", "-x", "80", "-y", "24", "cat");
+    const tlsSocketPath = `/tmp/tmux-${process.getuid()}/${SOCK}`;
+    const reg = await httpsJson("127.0.0.1", tlsPort, "POST", "/sessions",
+      { id: "pi:tls", tmuxTarget: "tls-p", name: "pi:tls", cwd: "/", tmuxSocket: tlsSocketPath });
+    assert(reg.status === 200, "session registration over TLS must succeed");
+    const wssClient = await new Promise((resolve, reject) => {
+      const w = new WebSocket(`wss://127.0.0.1:${tlsPort}/stream?token=${token}&session=pi:tls`, { rejectUnauthorized: false });
+      w.on("open", () => resolve(w));
+      w.on("error", reject);
+    });
+    assert(wssClient.readyState === WebSocket.OPEN, "WS upgrade works over TLS");
+    // wait for at least one frame (size or screen) to prove the capture loop
+    // runs and broadcasts over TLS
+    const frame = await new Promise((resolve) => {
+      const h = (d) => { wssClient.removeAllListeners("message"); resolve(d); };
+      wssClient.on("message", h);
+      setTimeout(() => { wssClient.removeAllListeners("message"); resolve(null); }, 4000);
+    });
+    assert(frame !== null, "WS client receives a frame over TLS");
+    wssClient.close();
+    await tmux("tmux", "kill-session", "-t", "tls-p");
+    tlsBridge.kill();
+    fs.rmSync(tlsDir, { recursive: true, force: true });
+    console.error("[test] TLS path verified");
+  } else {
+    console.error("[test] SKIP: no openssl available (TLS handshake not tested)");
+  }
+
+  // ---- bridge log ownership + rotation ----
+  // The bridge owns its log (writes MIRROR_LOG_FILE itself) and rotates at
+  // 1 MB (rename -> .1, reopen). The extension pipes the child's stdout into
+  // the same file as a safety net, so boot errors that happen before the log
+  // stream is set up (e.g. the FATAL below) still land in the log.
+  {
+    const logDir = fs.mkdtempSync(path.join(os.tmpdir(), "mirror-log-"));
+    const logFile = path.join(logDir, "bridge.log");
+    const tokFile = path.join(logDir, "token");
+    fs.writeFileSync(tokFile, "abc123def456");
+    // 1.1 MB pre-filled log: the first write must rotate it to .1
+    fs.writeFileSync(logFile, "x".repeat(1024 * 1024 + 1024));
+    const logBridge = spawn(process.execPath, [SERVER], {
+      env: { ...process.env, MIRROR_PORT: String(await freePort()), MIRROR_TOKEN_FILE: tokFile, MIRROR_LOG_FILE: logFile },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    await new Promise((r) => setTimeout(r, 1000));
+    assert(fs.existsSync(logFile + ".1"), "log rotates to .1 when it exceeds 1 MB");
+    assert(fs.existsSync(logFile) && fs.statSync(logFile).size < 1024 * 1024,
+      "new log file is created small after rotation");
+    assert(fs.readFileSync(logFile, "utf8").includes("[bridge]"), "bridge writes its log to MIRROR_LOG_FILE");
+    logBridge.kill("SIGTERM");
+    await new Promise((r) => logBridge.on("exit", () => r()));
+    fs.rmSync(logDir, { recursive: true, force: true });
+
+    // Boot-fatal errors (missing TLS cert files) must reach stderr so the
+    // extension's pipe captures them into bridge.log even before the log
+    // stream is set up.
+    const fatalDir = fs.mkdtempSync(path.join(os.tmpdir(), "mirror-log-"));
+    fs.writeFileSync(path.join(fatalDir, "token"), "abc123def456");
+    const fatalBridge = spawn(process.execPath, [SERVER], {
+      env: { ...process.env, MIRROR_PORT: String(await freePort()), MIRROR_TOKEN_FILE: path.join(fatalDir, "token"), MIRROR_LOG_FILE: path.join(fatalDir, "x.log"), MIRROR_TLS_CERT: "/nonexistent", MIRROR_TLS_KEY: "/nonexistent" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let fatalOut = "";
+    fatalBridge.stderr.on("data", (d) => (fatalOut += d));
+    await new Promise((r) => fatalBridge.on("exit", () => r()));
+    assert(fatalOut.includes("MIRROR_TLS_CERT"), "boot-fatal TLS error is written to stderr");
+    fs.rmSync(fatalDir, { recursive: true, force: true });
+    console.error("[test] log ownership + rotation verified");
+  }
+
+  // ---- graceful shutdown: SIGTERM → clean exit (capture loops stop, clients closed)
+  bridgeProc.kill("SIGTERM");
+  const exitCode = await new Promise((r) => bridgeProc.on("exit", (c) => r(c)));
+  assert(exitCode === 0, "bridge exits with code 0 on SIGTERM");
   console.error("[test] all assertions passed (screen contract + tmux integration)");
   return bridgeProc;
 }

@@ -16,15 +16,21 @@ pi-web-terminal/
 ├── .pi/remote-pi/config.json     # pi remote config (tracked, machine-local artifact)
 └── pi-tmux-mirror/               # THE extension package (pi package layout, cf. pi-blackhole)
     ├── package.json              # name: pi-tmux-mirror, "pi": {"extensions": ["./index.ts"]}
-    ├── index.ts                  # pi extension: registration, /mirror-*, auto-starts bridge
-    └── bridge/                   # single-file Node HTTP+WS bridge (dep: ws only)
+    ├── index.ts                  # pi extension: registration, /mirror-*, auto-starts bridge (pipes child stdout/stderr into bridge.log as a boot-error safety net)
+    └── bridge/                   # Node HTTP+WS bridge, small module split (dep: ws only)
         ├── package.json          # node >=26, "test" script
         ├── nerdfont.woff2 / nerdfont-bold.woff2   # bundled Nerd Font (pi TUI glyphs, no system fonts)
-        ├── server.mjs            # capture-pane polling, line-diff, /stream WS, REST registry, GET /api/commands
+        ├── server.mjs            # HTTP router + /stream WS wiring + lifecycle (listen/TLS, shutdown, startup validation). Imports the split modules below; the entry point.
+        ├── auth.mjs              # shared secret (token file) + /auth rate limiting (initAuth/currentSecret/checkAuth)
+        ├── registry.mjs          # session registry Map + per-session capture loop + fan-out (broadcast/broadcastSessions) + liveness sweep (startLivenessSweep)
+        ├── log.mjs               # bridge.log ownership: console.* redirect to append stream + 1 MB rotation to bridge.log.1 (MIRROR_LOG_FILE override); imported first so redirection is active at load
         ├── screen.mjs            # pure screen helpers (normalize/diff)
         ├── commands.mjs          # pure slash-command list builder (manifest + prompt templates + static built-ins)
+        ├── tmux.mjs              # shared tmux binary resolution (MIRROR_TMUX > PATH > /nix/store) + tmuxExec (capture/send-keys/has-session/kill-pane); used by registry.mjs, server.mjs and the extension (index.ts)
         ├── web/
-        │   ├── index.html        # mobile UI (composer = only writing input; read-only xterm; slash-command autocomplete)
+        │   ├── index.html        # mobile UI (composer = only writing input; read-only xterm; slash-command autocomplete); PWA: theme tokens on :root, status dot, manifest/icon links
+        │   ├── manifest.json     # PWA manifest (installable home-screen app; standalone, #0b0e14, icon.svg)
+        │   ├── icon.svg          # PWA icon + favicon (dark tile, terminal-green π, mirror arrow)
         │   ├── commands.js       # pure client autocomplete helpers (matchCommands/buildCompletion), shared with tests
         │   ├── xterm.js / xterm.css   # vendored xterm 5.3.0 (no CDN — LAN-only product)
         └── test/bridge.test.mjs  # integration test (npm test; isolated tmux socket, throwaway token)

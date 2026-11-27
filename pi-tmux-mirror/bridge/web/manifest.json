@@ -1,0 +1,11 @@
+{
+  "name": "pi mirror",
+  "short_name": "pi mirror",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0e14",
+  "theme_color": "#0b0e14",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "64x64", "type": "image/svg+xml" }
+  ]
+}

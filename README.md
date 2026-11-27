@@ -1,8 +1,9 @@
 # pi-web-terminal — mirror your pi sessions to your phone
 
 Run [pi](https://pi.dev) (the terminal coding agent) inside a tmux pane and watch / steer it
-from your phone over the LAN. One shared password, no cloud, no daemon, no TLS code
-(plain HTTP — intended to be reached through your WireGuard/FritzBox tunnel).
+from your phone over the LAN. One shared password, no cloud, no daemon. Plain HTTP
+by default — intended to be reached through your WireGuard/FritzBox tunnel — with
+optional TLS via two env vars (see below).
 
 It is a **mirror, not a second keyboard**: the pane keeps the desktop client's size, the
 phone renders exactly what tmux renders, and keystrokes from the phone land in the pane.
@@ -19,7 +20,7 @@ pi (in a tmux pane)  ←── capture-pane polling ──  bridge (node, HTTP+W
 | --- | --- |
 | `pi-tmux-mirror/` | The extension **package** (pi package layout, same convention as e.g. pi-blackhole): `package.json` with `"pi": {"extensions": ["./index.ts"]}`. Drop the directory into `~/.pi/agent/extensions/` — pi discovers it by directory scan, no flags needed. |
 | `pi-tmux-mirror/index.ts` | The extension itself (package entry): auto-registers tmux panes running pi, exposes the `/mirror-*` commands, auto-starts the bridge, hands non-tmux pi sessions into tmux (`/mirror-tmux`). Plain `.ts` — pi loads it directly, no build step. |
-| `pi-tmux-mirror/bridge/server.mjs` | Single-file Node server: polls `tmux capture-pane` @150 ms, diffs the screen line-by-line, sends changed lines over a WebSocket; input via `tmux send-keys`. Serves the web UI and a small loopback REST API. |
+| `pi-tmux-mirror/bridge/server.mjs` | The bridge entry point (Node, ESM, dep: `ws` only): the HTTP router + `/stream` WebSocket wiring + lifecycle. The session registry + capture loop live in `registry.mjs`, auth/rate-limiting in `auth.mjs`, the `bridge.log` ownership in `log.mjs`, and tmux execution in `tmux.mjs`. It polls `tmux capture-pane` @150 ms (per session), diffs the screen line-by-line, sends changed lines over a WebSocket; input via `tmux send-keys`. Serves the web UI and a small loopback REST API. |
 | `pi-tmux-mirror/bridge/web/index.html` | The phone UI: login screen, session switcher, read-only xterm.js (vendored locally — no CDN), the composer as the **only** writing input, small Esc/Enter/↑/↓ toolbar. No build step. |
 | `pi-tmux-mirror/bridge/node_modules/` | The only dependency: `ws`. |
 | `shells/tmux_mirror_shell.nix` | Nix shell with `tmux` + `nodejs_latest` for developing/testing the bridge. |
@@ -29,7 +30,7 @@ State lives in `~/.pi/mirror/`:
 | File | Meaning |
 | --- | --- |
 | `token` | **The** shared login password (0600). The bridge reads it live — overwriting the file changes the password, no restart. Missing → bridge generates one; empty → auth disabled (warning logged). |
-| `bridge.log` | Bridge stdout/stderr (and `[mirror]` failure markers). If the bridge can't start (e.g. missing package), the error is here. |
+| `bridge.log` | Bridge log. The bridge writes it itself and rotates at 1 MB (`bridge.log` → `bridge.log.1`), so it can't grow unbounded. The extension also appends the child's stdout/stderr, so boot errors that happen before the bridge's log stream is set up (e.g. missing package) are visible here. Also carries `[mirror]` failure markers. If the bridge can't start, the error is here. |
 | `bridge.pid` | Pid of the bridge started by the extension. |
 
 ## How it works (short)
@@ -49,7 +50,9 @@ State lives in `~/.pi/mirror/`:
 - The session registry is in memory. The extension re-registers on every pi start; a 30 s
   liveness sweep in the bridge drops dead panes (covers hard-kills).
 - Security model: one shared password; loopback-only REST (that's how the extension talks to
-  the bridge); no per-user accounts; registry lost on bridge restart.
+  the bridge); no per-user accounts; registry lost on bridge restart. Failed logins are
+  rate-limited: 5 wrong passwords from one IP → 30 s lockout (429, no detail leaked);
+  one success resets the counter.
 
 ## Commands (inside pi — flat names, no subcommands)
 
@@ -62,8 +65,8 @@ State lives in `~/.pi/mirror/`:
 | `/mirror-password` | Opens the password file in pi's built-in editor; submit = new password, live. Empty submit = unchanged. |
 | `/mirror-install [path]` | Copies the bridge (server.mjs, web/, node_modules/) to `~/.pi/mirror/bridge/` so the extension works from **any** cwd, even without this checkout on disk. `path` = workspace or bridge dir (auto-detected when omitted). One-time. |
 | `/mirror-tmux` | For pi **outside** tmux: confirms, hands over to a tmux session that resumes this session file (`pi --session <file>`), then exits this pi (decline keeps this pi running). Ephemeral sessions are refused. |
-| `/mirror-phone [WxH]` | Spawn a phone-sized tmux session (`pi-phone-*`) running `pi --fork <this session's file>` — the conversation the command was run in, continued in the phone pane (fork, not resume: this pi stays alive, two live pis must not share one session file; no file → fresh pi). Shared to the phone list. `WxH` = cols x rows (default 48x12). |
-| `/mirror-phone-stop` | Stop (kill) the `pi-phone-*` sessions this pi spawned. Excludes this pi's own session, so running it from inside a phone mirror never kills pi. |
+| `/mirror-phone [WxH]` | Spawn a phone-sized tmux session (`pi-phone-*`) running `pi --fork <this session's file>` — the conversation the command was run in, continued in the phone pane (fork, not resume: this pi stays alive, two live pis must not share one session file; no file → fresh pi). Shared to the phone list. `WxH` = cols x rows (default 50x100). |
+| `/mirror-phone-stop` | Stop (kill) the phone mirror sessions this pi spawned (matched by this pi's pid — never other pi processes' mirrors, never pi's own session). |
 
 ## Setup — Nix systems
 
@@ -111,6 +114,17 @@ The bridge keeps running after pi exits (it's a detached process). Stop it manua
 want: `kill $(cat ~/.pi/mirror/bridge.pid)`.
 
 Override the port with `MIRROR_PORT=<port>` in the environment of the pi that starts it.
+
+## Optional TLS & login rate limit
+
+- **TLS**: set `MIRROR_TLS_CERT` and `MIRROR_TLS_KEY` (paths to an existing cert and key
+  file, e.g. from your reverse-proxy or a self-signed pair) in the bridge's environment →
+  it serves `https://` / `wss://` instead of plain HTTP. Default (unset): plain HTTP,
+  unchanged. Files missing/unreadable → the bridge fails fast with a clear error in
+  `bridge.log` and exits (so a half-configured TLS setup is loud, not silent).
+- **Login rate limit**: after 5 failed password attempts from one IP, the `/auth` endpoint
+  is locked for that IP for 30 s and returns 429 (no further detail). A successful login
+  resets the counter. In-memory only — restarting the bridge clears lockouts.
 
 ## Setup — non-Nix systems
 
@@ -160,5 +174,5 @@ all interfaces.
 
 - 150 ms polling → ≤150 ms latency each way; fine for mirror use.
 - Pane scrollback is **not** mirrored (the phone has its own xterm scrollback of what it saw).
-- One shared password, no TLS (tunnel-encrypted LAN is the assumption).
+- One shared password; TLS is optional (tunnel-encrypted LAN is the default assumption).
 - One machine: the bridge, tmux, and pi are all local.
