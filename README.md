@@ -167,7 +167,7 @@ all interfaces.
 - The bridge is a plain `node bridge/server.mjs` — logs to the terminal, state in
   `~/.pi/mirror/`, no config file.
 - `scratchpad/` holds throwaway test scripts (not part of the product).
-- `cd pi-tmux-mirror/bridge && npm test` — integration suite (real tmux, isolated socket, random port; covers registration, input roundtrip, close-kills-pane, dead-session sweep).
+- `cd pi-tmux-mirror/bridge && npm test` — integration suite (real tmux, isolated socket, random port; covers registration, input roundtrip, close-kills-pane, dead-session sweep). The test lives in the workspace-root `test/` dir, **outside** the extension package and the deployed `bridge/` copy — it's a dev artifact, never shipped to `~/.pi/agent/extensions/` or `~/.pi/mirror/bridge/`.
 - Design doc: `resources/architecture.md`. Plan/history: `plans/`.
 
 ## Known limits (deliberate)

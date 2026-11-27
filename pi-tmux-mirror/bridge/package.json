@@ -6,7 +6,7 @@
   "description": "LAN bridge: tmux pane capture-pane polling -> WebSocket -> xterm.js mobile UI for pi sessions",
   "scripts": {
     "start": "node server.mjs",
-    "test": "node test/bridge.test.mjs"
+    "test": "node ../../test/bridge.test.mjs"
   },
   "dependencies": {
     "ws": "^8.18.0"

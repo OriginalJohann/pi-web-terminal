@@ -102,7 +102,7 @@ pi-tmux-mirror/
 └── bridge/
     ├── server.mjs             single-file HTTP+WS server (deps: ws only)
     ├── web/index.html         mobile UI (xterm.js/css vendored in web/ — no CDN)
-    └── test/bridge.test.mjs   integration test (npm test; real tmux, isolated socket)
+    └── (integration test: test/bridge.test.mjs in the workspace root — dev-only, not part of the package)
 ```
 
 ## Bridge lifecycle (owned by the extension)
