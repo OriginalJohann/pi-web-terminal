@@ -50,10 +50,14 @@
   /* #24304a: pressed-button shade — not a theme token, so it stays a literal
      (the 10 tokens above cover the structural colors; this is a one-off). */
   button:active { background: #24304a; }
-  /* Width is fit to the pane cols by auto-fitFont() (no horizontal scroll);
-     vertical keeps overflow:auto so a tall phone pane (e.g. 100 rows) can
-     scroll when it is taller than the viewport. */
-  #term-wrap { flex: 1; min-height: 0; padding: 4px 2px; overflow-x: hidden; overflow-y: auto; }
+  /* Width is fit to the pane cols by fitFontTo() (no horizontal scroll in
+     the normal case); vertical keeps overflow:auto so a tall phone pane
+     (e.g. 100 rows) can scroll when it is taller than the viewport.
+     Horizontal is auto, NOT hidden: when the fit hits its floor (a wide
+     pane on a very narrow viewport) the terminal can end up slightly wider
+     than the wrap — a thin scrollbar then degrades gracefully instead of
+     clipping columns off (a clipped tail is a "broken" terminal). */
+  #term-wrap { flex: 1; min-height: 0; padding: 4px 2px; overflow-x: auto; overflow-y: auto; }
   /* Composer: the ONLY writing input. Tapping the terminal never opens a
      keyboard (xterm runs with disableStdin), so this is where typed text
      enters — check it, edit it, then Send it to the terminal. */
@@ -249,13 +253,20 @@ function sendComposer() {
 // --- fit the font so `cols` fill the available width (no horizontal scroll) ---
 // currentCols is the pane width from the last {type:"size"} frame. fitFontTo()
 // is idempotent and cheap (no-ops unless the computed size changed), so it is
-// safe to run on every size frame (150 ms), on resize, and on font-load.
+// safe to run on every size frame (150 ms), on resize, on font-load and via
+// the ResizeObserver below (which self-corrects metric drift).
 let currentCols = 0;
 let charAspect = null; // measured: px-per-char per px-of-fontSize (font-specific)
 function measureAspect() {
   // Width of 16 chars at 16px, in the exact terminal font -> aspect. Using the
   // real font (not a 0.6 guess) makes the fit exact; the fallback stack gives a
   // sane value before Nerd Mono finishes loading, and we re-fit on font load.
+  // RE-RUN on every fit, not just the first: the probe is font-dependent, and
+  // the fallback stack is measured before Nerd Mono finishes loading — the old
+  // "measure once" value then stayed stale for the real font's aspect, and the
+  // fit drifted by exactly that ratio (near the floor that drift clipped
+  // columns off on the small viewport). Re-probing is one hidden span,
+  // cheap enough to do on each fit that changes the font size.
   const probe = document.createElement("span");
   probe.style.fontFamily = term.options.fontFamily;
   probe.style.fontSize = "16px";
@@ -273,22 +284,33 @@ function fitFontTo(cols) {
   currentCols = cols;
   const availW = $("term-wrap").clientWidth - 4; // 2px padding each side
   if (availW <= 0) return;
-  if (!charAspect) measureAspect();
+  measureAspect(); // always fresh (see measureAspect: the font may have changed)
   // cols * (aspect * fontSize) == availW  ->  fontSize = availW / cols / aspect.
   // FLOOR to the 0.5px grid (never round up): rounding up would make the
   // terminal wider than availW and re-introduce horizontal scroll. Clamped so a
-  // tiny pane or a huge desktop doesn't vanish or blow up.
-  const size = Math.floor(Math.max(4, Math.min(40, availW / cols / charAspect)) * 2) / 2;
+  // tiny pane or a huge desktop doesn't vanish or blow up. The floor is 1.5 px
+  // (not 4): a wide pane on a narrow phone needs ~3 px to fit, and the old 4 px
+  // floor left ~25% of the columns clipped — the "cut off" broken view. Below
+  // the floor, overflow-x:auto degrades to a thin scrollbar instead.
+  const size = Math.floor(Math.max(1.5, Math.min(40, availW / cols / charAspect)) * 2) / 2;
   if (size !== term.options.fontSize) term.options.fontSize = size;
 }
 // Re-fit when the viewport width changes (rotation, browser chrome, zoom).
 let fitRaf = null;
-window.addEventListener("resize", () => {
+function refit() {
   if (!currentCols || fitRaf) return;
   fitRaf = requestAnimationFrame(() => { fitRaf = null; fitFontTo(currentCols); });
-});
+}
+window.addEventListener("resize", refit);
+// The wrap's width can change WITHOUT a window resize event (iOS URL-bar
+// collapse, keyboard, PWA fullscreen, devtools) — observe the element itself.
+// The fit is idempotent (it no-ops unless the computed size changed), so
+// observing is free; it also self-corrects any metric drift from the font
+// swap that a one-shot probe + one fonts.ready fit can't catch.
+new ResizeObserver(refit).observe($("term-wrap"));
 // The web font may load after the first size frame; re-measure + re-fit so the
-// fit is exact once Nerd Mono is actually rendering.
+// fit is exact once Nerd Mono is actually rendering. (fitFontTo now re-measures
+// itself; this hook only triggers the first fit on the real font.)
 if (document.fonts && document.fonts.ready) {
   document.fonts.ready.then(() => { if (currentCols) fitFontTo(currentCols); }).catch(() => {});
 }
