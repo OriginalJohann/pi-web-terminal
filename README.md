@@ -166,8 +166,11 @@ all interfaces.
 - **Never test against your real tmux server.** Use an isolated socket:
   `tmux -L mirror-test new -s demo 'bash'`, drive the bridge with `node bridge/server.mjs`
   in a foreground shell, or let `/mirror-start` do it.
-- The bridge is a plain `node bridge/server.mjs` — logs to the terminal, state in
-  `~/.pi/mirror/`, no config file.
+- The bridge is a plain `node bridge/server.mjs` — logs to `~/.pi/mirror/bridge.log`
+  (or the terminal when spawned by the extension), state in `~/.pi/mirror/`. Optional
+  config: `mirror.json` in the extension root (`pi-tmux-mirror/mirror.json` in the repo,
+  `~/.pi/agent/extensions/pi-tmux-mirror/mirror.json` installed) — `{"historyLimit": 20000,
+  "logging": true}`; absent file/keys fall back to those defaults.
 - `scratchpad/` holds throwaway test scripts (not part of the product).
 - `cd pi-tmux-mirror/bridge && npm test` — integration suite (real tmux, isolated socket, random port; covers registration, input roundtrip, close-kills-pane, dead-session sweep). The test lives in the workspace-root `test/` dir, **outside** the extension package and the deployed `bridge/` copy — it's a dev artifact, never shipped to `~/.pi/agent/extensions/` or `~/.pi/mirror/bridge/`.
 - Design doc: `resources/architecture.md`. Plan/history: `plans/`.
@@ -175,6 +178,9 @@ all interfaces.
 ## Known limits (deliberate)
 
 - 150 ms polling → ≤150 ms latency each way; fine for mirror use.
-- Pane scrollback is **not** mirrored (the phone has its own xterm scrollback of what it saw).
+- Pane scrollback is mirrored **on connect**: a fresh client first receives the pane's
+  history above the visible screen (up to `historyLimit` lines, `mirror.json`), then the
+  live screen. The phone's xterm keeps that as its own scrollback thereafter; anything
+  older than `historyLimit` lines is not sent.
 - One shared password; TLS is optional (tunnel-encrypted LAN is the default assumption).
 - One machine: the bridge, tmux, and pi are all local.

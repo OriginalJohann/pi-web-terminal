@@ -104,7 +104,10 @@ export function mergeCommands(...sources) {
 export function buildCommandList({ home, cwd }) {
   let manifest = [];
   try {
-    manifest = JSON.parse(fs.readFileSync(path.join(home, ".pi", "mirror", "commands.json"), "utf8")).commands || [];
+    const manifestPath = process.env.MIRROR_STATE_DIR
+      ? path.join(process.env.MIRROR_STATE_DIR, "commands.json")
+      : path.join(home, ".pi", "mirror", "commands.json");
+    manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")).commands || [];
   } catch {}
   const templateDirs = [path.join(home, ".pi", "agent", "prompts"), path.join(cwd, ".pi", "agent", "prompts")];
   const templates = [];

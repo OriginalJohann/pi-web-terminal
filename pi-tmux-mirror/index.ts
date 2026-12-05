@@ -11,30 +11,50 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findTmuxBin } from "./bridge/tmux.mjs";
+import { loadConfig } from "./bridge/config.mjs";
 
 const BRIDGE_PORT = Number(process.env.MIRROR_PORT || 30840);
 const MIRROR_DIR = path.join(os.homedir(), ".pi", "mirror");
-const INSTALLED_BRIDGE_DIR = path.join(MIRROR_DIR, "bridge");
 let EXT_DIR: string | null = null;
 try { EXT_DIR = path.dirname(fileURLToPath(import.meta.url)); } catch {}
 
 // Bridge dir resolution: 1) pi cwd (dev, workspace), 2) next to this file —
-// either ../bridge (repo layout: extensions/mirror.ts + bridge/) or <same dir>/bridge,
-// 3) installed copy in ~/.pi/mirror/bridge (created by `/mirror install`).
+// either <same dir>/bridge (installed layout) or ../bridge (repo layout:
+// extensions/mirror.ts + bridge/). There is no separate installed copy:
+// the extension dir always ships bridge/, so findBridgeDir finds it there.
 function findBridgeDir(cwd: string): string | null {
   const candidates = [
     path.join(cwd, "pi-tmux-mirror", "bridge"),   // running pi from the workspace (repo layout)
     ...(EXT_DIR ? [path.join(EXT_DIR, "bridge"), path.join(EXT_DIR, "..", "bridge")] : []),
-    INSTALLED_BRIDGE_DIR,
   ];
   for (const c of candidates) {
     try { if (fs.existsSync(path.join(c, "server.mjs"))) return c; } catch {}
   }
   return null;
 }
+// Runtime state lives in a `.runtime` dir next to the extension install:
+// stable across the workspace moving (EXT_DIR is the install dir, not the
+// workspace) and OUT of the git checkout (it is a dot dir, and the install
+// dir is not the repo). The token stays in ~/.pi/mirror (a secret: it must
+// never sit next to code, and it is the one thing that must survive an
+// extension reinstall).
+const BRIDGE_STATE_DIR = EXT_DIR
+  ? path.join(EXT_DIR, ".runtime")
+  : path.join(MIRROR_DIR, "runtime");
 const TOKEN_FILE = path.join(MIRROR_DIR, "token");
-const BRIDGE_LOG = path.join(MIRROR_DIR, "bridge.log");
-const BRIDGE_PID_FILE = path.join(MIRROR_DIR, "bridge.pid");
+const BRIDGE_LOG = path.join(BRIDGE_STATE_DIR, "bridge.log");
+const BRIDGE_PID_FILE = path.join(BRIDGE_STATE_DIR, "bridge.pid");
+
+// Extension config: mirror.json in the extension ROOT install dir (e.g.
+// ~/.pi/agent/extensions/pi-tmux-mirror/mirror.json — see bridge/config.mjs
+// for keys and defaults). Read once at load: a change takes effect on the
+// next pi start. `historyLimit` = the tmux history-limit the extension
+// applies to mirrored tmux servers AND the scrollback the web UI can scroll
+// back to; `logging` = whether the bridge writes its log (the extension dir's
+// .runtime/bridge.log) at
+// all (off => no file, no rotation, boot errors visible nowhere — the trade
+// the user opted into; default is on).
+const MIRROR_CFG = loadConfig(EXT_DIR ?? process.cwd(), { log: (m: string) => console.warn(m) });
 
 function bridgeBase() {
   return `http://127.0.0.1:${BRIDGE_PORT}`;
@@ -102,6 +122,24 @@ async function tmuxPaneAlive(socket: string | null, pane: string | null): Promis
   catch { return false; }
 }
 
+// Apply the configured tmux history-limit to a server. tmux >= 3.8 takes a
+// server-global `history-limit` change on EXISTING panes (verified: a pane
+// created at the default 2000 reads the new value after `set -g`), so one
+// set-option covers both running and future panes — no pane re-creation. The
+// web UI can only show what capture-pane can fetch from that server's history,
+// so this is what makes a larger scrollback actually appear on the phone.
+// Best-effort: on failure the server just keeps its own limit (usually the
+// 2000 default) — mirroring still works, we only log it (a no-op when
+// logging is off). Called fire-and-forget from session_start and the two
+// spawn paths, which are the only places panes get (re)created here.
+async function applyHistoryLimit(socket: string | null): Promise<void> {
+  try {
+    await tmuxExec(socket, ["set-option", "-g", "history-limit", String(MIRROR_CFG.historyLimit)]);
+  } catch (e) {
+    logBridgeFail(`apply history-limit=${MIRROR_CFG.historyLimit} on tmux server FAILED: ${String(e)}`);
+  }
+}
+
 function tmuxExec(socketPath: string | null, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     const bin = findTmuxBin();
@@ -115,8 +153,9 @@ function tmuxExec(socketPath: string | null, args: string[]): Promise<string> {
 // -- Bridge lifecycle -------------------------------------------------
 
 function logBridgeFail(msg: string) {
+  if (!MIRROR_CFG.logging) return; // logging off: no log file at all (config flag)
   try {
-    fs.mkdirSync(MIRROR_DIR, { recursive: true });
+    fs.mkdirSync(path.dirname(BRIDGE_LOG), { recursive: true });
     fs.appendFileSync(BRIDGE_LOG, `\n[mirror] ${new Date().toISOString()} ${msg}\n`);
   } catch {}
 }
@@ -127,19 +166,19 @@ async function ensureBridge(cwd: string): Promise<boolean> {
   if (h?.ok) return true;
   const bridgeDir = findBridgeDir(cwd);
   if (!bridgeDir) {
-    logBridgeFail("bridge start FAILED: no bridge/ found — run `/mirror install` (or keep a checkout on disk; see README)");
+    logBridgeFail("bridge start FAILED: no bridge/ found — the extension ships bridge/; keep it installed (or keep a checkout on disk; see README)");
     return false;
   }
   const serverMjs = path.join(bridgeDir, "server.mjs");
   // spawn detached under THIS node (process.execPath — the node running pi);
-  // The bridge owns its log (it writes ~/.pi/mirror/bridge.log itself, with
+  // The bridge owns its log (it writes .runtime/bridge.log itself, with
   // rotation). We pipe the child's stdout/stderr into the same file as a
   // safety net: boot errors that happen BEFORE the bridge's log stream is set
   // up (a syntax error, a missing dependency like ws) go to stdout/stderr and
   // are appended here, so they stay visible in bridge.log. The bridge writes
   // only to its own stream (not stdout), so normal output is not double-logged.
   try {
-    fs.mkdirSync(MIRROR_DIR, { recursive: true });
+    fs.mkdirSync(path.dirname(BRIDGE_LOG), { recursive: true });
     const child = spawn(process.execPath || "node", [serverMjs], {
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
@@ -148,12 +187,24 @@ async function ensureBridge(cwd: string): Promise<boolean> {
         // the bridge runs `tmux` for capture-pane/liveness — give it the same
         // resolved binary (Nix store fallback) we used, not just PATH.
         ...(path.isAbsolute(findTmuxBin()) ? { MIRROR_TMUX: findTmuxBin() } : {}),
+        // extension config (mirror.json) -> bridge: scrollback cap for the web
+        // UI and the logging on/off flag (log.mjs, which is imported before
+        // anything else in server.mjs, reads MIRROR_LOGGING at load time).
+        MIRROR_HISTORY_LIMIT: String(MIRROR_CFG.historyLimit),
+        MIRROR_LOGGING: MIRROR_CFG.logging ? "1" : "0",
+        // runtime state (log/pid/manifest) lives in the extension dir's
+        // .runtime/ — the bridge writes its log + reads the manifest from the
+        // SAME place the extension does (see log.mjs / commands.mjs). The
+        // token stays in ~/.pi/mirror (MIRROR_TOKEN_FILE); the state dir is
+        // never exported when logging is off, so the bridge falls back to its
+        // own ~/.pi/mirror default in that case.
+        ...(MIRROR_CFG.logging ? { MIRROR_STATE_DIR: BRIDGE_STATE_DIR } : {}),
       },
     });
     const pipeToLog = (d: Buffer) => { try { fs.appendFileSync(BRIDGE_LOG, d); } catch {} };
     child.stdout.on("data", (d) => pipeToLog(d));
     child.stderr.on("data", (d) => pipeToLog(d));
-    try { fs.writeFileSync(BRIDGE_PID_FILE, String(child.pid || "")); } catch {}
+    try { fs.mkdirSync(BRIDGE_STATE_DIR, { recursive: true }); fs.writeFileSync(BRIDGE_PID_FILE, String(child.pid || "")); } catch {}
     child.unref();
   } catch (e) {
     logBridgeFail(`bridge start FAILED: spawn error: ${String(e)}`);
@@ -284,7 +335,7 @@ async function passwordFileState(): Promise<string> {
 // hardcoded list, no drift. Written atomically (temp + rename) so the bridge
 // never reads a half-written file; best-effort: on failure the extension
 // still works, the endpoint just lists no extension commands until next load.
-const MANIFEST_FILE = path.join(MIRROR_DIR, "commands.json");
+const MANIFEST_FILE = path.join(BRIDGE_STATE_DIR, "commands.json");
 
 export function buildManifest(
   entries: { name: string; description?: string; argumentHint?: string }[],
@@ -300,7 +351,7 @@ export function buildManifest(
 
 function writeManifest(entries: { name: string; description?: string; argumentHint?: string }[]) {
   try {
-    fs.mkdirSync(MIRROR_DIR, { recursive: true });
+    fs.mkdirSync(path.dirname(MANIFEST_FILE), { recursive: true });
     const tmp = `${MANIFEST_FILE}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(buildManifest(entries), null, 2) + "\n");
     fs.renameSync(tmp, MANIFEST_FILE);
@@ -330,6 +381,10 @@ export default function (pi: ExtensionAPI) {
     // A re-registration just happened for THIS pane — a pending deregister
     // (from the shutdown half of a fork/resume) must not delete it.
     if (deregisterTimer && regId() === deregisterId) { clearTimeout(deregisterTimer); deregisterTimer = null; deregisterId = null; }
+    // Configured tmux history-limit (mirror.json): this server owns the panes
+    // this machine mirrors, so the phone scrollback reaches it. Fire-and-
+    // forget — it must not delay or break registration.
+    void applyHistoryLimit(tmuxSocketPath());
     registerWithBridge(sessionFile, ctx.cwd, 30000, ctx);
     // self-healing: the bridge registry is in-memory (lost on bridge restart).
     // Idempotent re-register every 60s while this pi runs. Recreated on every
@@ -454,6 +509,7 @@ export default function (pi: ExtensionAPI) {
         );
       });
       if (spawnErr) { ui.notify(`tmux spawn failed: ${spawnErr}`, "error"); return; }
+      void applyHistoryLimit(socket); // this server now owns the mirrored pane
       const newPane = (await tmuxExec(socket, ["list-panes", "-t", name, "-F", "#{pane_id}"]).catch(() => "")).trim().split("\n")[0] || "";
       // Did the forked pi register with the bridge? The handover message must
       // reflect that: if it never registered (slow start or crash), the phone
@@ -550,6 +606,7 @@ export default function (pi: ExtensionAPI) {
         );
       });
       if (spawnErr) { ui.notify(`/mirror-phone: tmux spawn failed: ${spawnErr}`, "error"); return; }
+      void applyHistoryLimit(socket); // this server now owns the mirrored pane
       const newPane = (await tmuxExec(socket, ["list-panes", "-t", name, "-F", "#{pane_id}"]).catch(() => "")).trim().split("\n")[0] || "";
       if (!newPane) { ui.notify(`/mirror-phone: session "${name}" has no pane (tmux error?)`, "error"); return; }
       const newId = `pi:${newPane}`;
@@ -713,23 +770,9 @@ export default function (pi: ExtensionAPI) {
 
   // ---- /mirror-install ---------------------------------------------------
   reg("mirror-install", {
-    description: "install the bridge to ~/.pi/mirror/bridge (survives the workspace moving)",
-    argumentHint: "[workspace-or-bridge-dir]",
-    handler: async (args: string, ctx: any) => {
-      const ui = ctx.ui;
-      const arg = (args || "").trim();
-      let src: string | null = null;
-      if (arg) {
-        const a = path.resolve(arg);
-        if (fs.existsSync(path.join(a, "bridge", "server.mjs"))) src = path.join(a, "bridge");
-        else if (fs.existsSync(path.join(a, "server.mjs"))) src = a;
-      } else {
-        src = findBridgeDir(ctx.cwd);
-      }
-      if (!src) { ui.notify("/mirror-install: no bridge/ found (usage: /mirror-install [workspace-or-bridge-dir])", "error"); return; }
-      if (src === INSTALLED_BRIDGE_DIR) { ui.notify("mirror: already running from the installed copy", "info"); return; }
-      fs.cpSync(src, INSTALLED_BRIDGE_DIR, { recursive: true, force: true });
-      ui.notify(`mirror: bridge installed to ${INSTALLED_BRIDGE_DIR} (server.mjs, web/, node_modules/)`, "info");
+    description: "no-op: the bridge is installed with the extension (no separate copy to install)",
+    handler: async (_args: string, ctx: any) => {
+      ctx.ui.notify("mirror: nothing to install — the bridge ships in the extension dir (bridge/) and findBridgeDir uses it directly. Runtime state (log/pid/commands.json) lives in the extension dir's .runtime/; the token in ~/.pi/mirror.", "info");
     },
   });
   // Load-time: project the registered commands into ~/.pi/mirror/commands.json

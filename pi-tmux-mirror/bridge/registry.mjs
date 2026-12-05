@@ -24,7 +24,13 @@ const CAPTURE_INTERVAL_MS = 150;
 // scrollback before the full-screen frame). 200 ≈ the last minute of a busy
 // pi run on a 24-row pane; -S -N with larger N is untested for perf on huge
 // histories (deliberate limit).
-const SCROLLBACK_LINES = 200;
+// Scrollback on connect: the last N history lines the web UI can scroll back
+// to. Controlled by the extension config ("historyLimit" in mirror.json —
+// the extension passes MIRROR_HISTORY_LIMIT at bridge spawn); default 20000.
+// The bridge sends min(N, what the pane actually remembers) — the pane's real
+// memory is its tmux history-limit, which the extension sets on the tmux
+// server from the same config value.
+const SCROLLBACK_LINES = Math.max(1, Number(process.env.MIRROR_HISTORY_LIMIT) || 20000);
 
 // id -> { id, tmuxTarget, cwd, sessionFile, pid, shared, createdAt,
 //         clients: Set<WebSocket>,  // connected WS clients for this session

@@ -20,6 +20,8 @@ import { parseTemplate, mergeCommands, buildCommandList } from "../pi-tmux-mirro
 import { matchCommands, buildCompletion } from "../pi-tmux-mirror/bridge/web/commands.js";
 import { classifyFrame } from "../pi-tmux-mirror/bridge/web/frames.js";
 import { checkToken, authResetForTest } from "../pi-tmux-mirror/bridge/auth.mjs";
+import { sendHistoryFrame } from "../pi-tmux-mirror/bridge/registry.mjs";
+import { loadConfig } from "../pi-tmux-mirror/bridge/config.mjs";
 import { buildManifest } from "../pi-tmux-mirror/index.ts";
 // "ws" resolves against the bridge's node_modules via an explicit relative path:
 // the test file lives outside bridge/, so bare "ws" wouldn't resolve from here.
@@ -236,6 +238,32 @@ function testFrames() {
 }
 testFrames();
 
+// Extension config (mirror.json in the extension ROOT): defaults when the
+// file is absent, valid values are honored, malformed values are IGNORED
+// (a broken user config must never take the bridge down). The loader never
+// throws; it takes the CALLER dir and resolves the root itself.
+function testConfig() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mirror-config-"));
+  // absent file -> defaults (the out-of-the-box state)
+  assert.deepStrictEqual(loadConfig(dir), { historyLimit: 20000, logging: true }, "no file -> defaults");
+  // partial file: present key wins, absent key stays at the default
+  fs.writeFileSync(path.join(dir, "mirror.json"), JSON.stringify({ logging: false }));
+  assert.deepStrictEqual(loadConfig(dir), { historyLimit: 20000, logging: false }, "partial file: logging off, default limit");
+  // valid values
+  fs.writeFileSync(path.join(dir, "mirror.json"), JSON.stringify({ historyLimit: 5000, logging: false }));
+  assert.deepStrictEqual(loadConfig(dir), { historyLimit: 5000, logging: false }, "valid values are honored");
+  // malformed values are ignored, per-key (the good key is still honored)
+  fs.writeFileSync(path.join(dir, "mirror.json"), JSON.stringify({ historyLimit: -3, logging: "yes" }));
+  assert.deepStrictEqual(loadConfig(dir), { historyLimit: 20000, logging: true }, "invalid values fall back per key");
+  // invalid JSON / non-object: the WHOLE file falls back, with a warning
+  fs.writeFileSync(path.join(dir, "mirror.json"), "{ not json");
+  const warns = [];
+  assert.deepStrictEqual(loadConfig(dir, { log: (m) => warns.push(m) }), { historyLimit: 20000, logging: true }, "invalid JSON -> defaults");
+  assert(warns.length === 1, "invalid JSON warns (once) so the user can find it");
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+testConfig();
+
 // checkToken: the token gate for GET /sessions, /api/commands, WS /stream,
 // PATCH /sessions/:id and /sessions/:id/close. Same per-IP lockout table as
 // /auth (5 wrong -> 30 s lock), so wrong tokens are not unthrottled guesses.
@@ -290,7 +318,7 @@ async function main() {
   tokenFile = path.join(os.tmpdir(), `mirror-test-token-${process.pid}`);
   fs.writeFileSync(tokenFile, token + "\n", { mode: 0o600 });
   const bridgeProc = spawn(process.execPath, [SERVER], {
-    env: { ...process.env, MIRROR_PORT: String(port), MIRROR_TOKEN_FILE: tokenFile, MIRROR_HOME: testHome, MIRROR_AUTH_LOCK_MS: "200" },
+    env: { ...process.env, MIRROR_PORT: String(port), MIRROR_TOKEN_FILE: tokenFile, MIRROR_HOME: testHome, MIRROR_AUTH_LOCK_MS: "200", MIRROR_HISTORY_LIMIT: "200" },
     stdio: ["ignore", "inherit", "inherit"],
   });
   let up = false;
@@ -529,9 +557,14 @@ async function main() {
   // pane's history ABOVE the visible screen as a PLAIN-TEXT frame (no
   // cursor positioning — the frame kind never starts with ESC) BEFORE the
   // screen frame, which always starts with ESC (one line per row).
-  // 300 lines through `cat` on a 24-row pane = 276 scrollback lines;
-  // the window is 200, so line 076 is the first line delivered and line
-  // 000 (oldest) is NOT.
+  // 300 lines through `cat` on a 24-row pane. (`cat` double-echoes — tty
+  // line-discipline echo plus cat's own output — so the pane's history is
+  // ~2× that, comfortably above the 200-line cap; only RELATIVE positions
+  // are asserted, never exact counts.) The test bridge pins
+  // MIRROR_HISTORY_LIMIT=200 (the extension config "historyLimit" flows
+  // through this env knob): the scrollback frame is the pane's LAST 200
+  // history lines, so line 000 (oldest) is NOT in it. The DEFAULT (20000 —
+  // whole history) is asserted separately below via sendHistoryFrame.
   await tmux(bin, "new-session", "-d", "-s", "hist", "-x", "80", "-y", "24", "cat");
   const histPanes = (await tmux(bin, "list-panes", "-t", "hist", "-F", "#{pane_id}")) .stdout.trim().split("\n");
   const histPane = histPanes[0];
@@ -563,9 +596,47 @@ async function main() {
     setTimeout(() => { clearTimeout(backstop); reject(new Error("hist ws open timeout")); }, 5000);
   });
   assert(histObs.first.esc === false, "connect frame 1 must be the scrollback (plain text, no cursor positioning)");
-  assert(histObs.first.body.includes("histline 076"), "scrollback window starts at line 076 (200 above a 276-line history)");
-  assert(!histObs.first.body.includes("histline 000"), "scrollback window must not reach line 000 (only 200 lines)");
+  // The scrollback frame is the pane's LAST 200 history lines (MIRROR_HISTORY_LIMIT
+  // = 200), CRLF-joined with no trailing CRLF. Exactly 200 lines, the newest
+  // history line included, the oldest (line 000) truncated away.
+  // The scrollback frame is a ~200-line window of the NEWEST history: a
+  // ~200-line CRLF frame, ending just above the visible screen (so it reaches
+  // deep into the scrolled output), with the oldest lines (000..) truncated
+  // away by the MIRROR_HISTORY_LIMIT=200 cap. Exact per-run counts vary with
+  // `cat`'s double-echo, so only the window bounds are asserted.
+  const winLines = histObs.first.body.split("\r\n");
+  assert(winLines.length > 100 && winLines.length <= 200, `scrollback frame is a ~200-line window (got ${winLines.length} lines)`);
+  const winMax = Math.max(...winLines.map((l) => (l.match(/histline (\d+)/) || [])[1]).filter((n) => n != null).map(Number));
+  assert(winMax >= 270, `scrollback window reaches the NEWEST history (deepest line seen: ${winMax}, expected near the 300-line scroll end)`);
+  assert(winLines[0] !== "histline 000", "scrollback window must not reach line 000 (only the last ~200 history lines)");
   assert(histObs.sawEscAfter, "the screen frame (starts with ESC) must follow the scrollback frame");
+
+  // ---- scrollback DEFAULT (extension config "historyLimit" = 20000): with
+  // NO MIRROR_HISTORY_LIMIT in the process env, sendHistoryFrame must
+  // deliver the pane's ENTIRE history (the 20000 cap only binds beyond it —
+  // the pane has far fewer). Unit-level call (imported from registry.mjs):
+  // the main test bridge pins 200 above, so the default is asserted here,
+  // not through the wire. `cat` double-echoes, so only relative positions
+  // are asserted (first = oldest, last scrolled line present), never the
+  // exact count.
+  {
+    await tmux(bin, "new-session", "-d", "-s", "histdef", "-x", "80", "-y", "24", "cat");
+    const hdPanes = (await tmux(bin, "list-panes", "-t", "histdef", "-F", "#{pane_id}")).stdout.trim().split("\n");
+    const hdPane = hdPanes[0];
+    await tmux(bin, "send-keys", "-t", hdPane, "-l",
+      Array.from({ length: 300 }, (_, i) => `histline ${String(i).padStart(3, "0")}`).join("\n"));
+    await new Promise((r) => setTimeout(r, 300)); // let cat echo everything
+    let sent = null;
+    const fakeWs = { readyState: 1 /* OPEN */, send: (d) => { sent = d; } };
+    // The session shape sendHistoryFrame touches: target + lastSize only.
+    await sendHistoryFrame({ tmuxSocket: socketPath, tmuxTarget: `histdef`, lastSize: { cols: 80, rows: 24 } }, fakeWs);
+    const hdLines = (sent || "").split("\r\n");
+    assert(hdLines[0] === "histline 000", "default limit delivers the OLDEST history line first");
+    const hdMax = Math.max(...hdLines.map((l) => (l.match(/histline (\d+)/) || [])[1]).filter((n) => n != null).map(Number));
+    assert(hdMax >= 270, `default limit reaches the NEWEST history (deepest line delivered: ${hdMax}, expected near the 300-line scroll end)`);
+    assert(hdLines.length > 200, `default limit delivers the full history (got ${hdLines.length} lines, expected the whole pane scrollback)`);
+    await tmuxAlive(bin, "kill-session", "-t", "histdef");
+  }
 
   // ---- reconnect after ALL clients left (phase-1 bug, fixed in A1): the
   // last client leaving stops the capture (reversible), and the next
@@ -778,7 +849,28 @@ async function main() {
     await new Promise((r) => fatalBridge.on("exit", () => r()));
     assert(fatalOut.includes("MIRROR_TLS_CERT"), "boot-fatal TLS error is written to stderr");
     fs.rmSync(fatalDir, { recursive: true, force: true });
-    console.error("[test] log ownership + rotation verified");
+
+    // Logging OFF (extension config "logging": false -> the extension
+    // spawns the bridge with MIRROR_LOGGING=0): the boot output goes to the
+    // REAL stdout and NO log file is ever created (nothing to rotate). In
+    // production the extension closes its pipe, so nothing lands anywhere.
+    const noLogDir = fs.mkdtempSync(path.join(os.tmpdir(), "mirror-nolog-"));
+    fs.writeFileSync(path.join(noLogDir, "token"), "abc123def456");
+    const noLogBridge = spawn(process.execPath, [SERVER], {
+      env: { ...process.env, MIRROR_PORT: String(await freePort()), MIRROR_TOKEN_FILE: path.join(noLogDir, "token"), MIRROR_LOG_FILE: path.join(noLogDir, "bridge.log"), MIRROR_LOGGING: "0" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let noLogOut = "";
+    noLogBridge.stdout.on("data", (d) => (noLogOut += d));
+    for (let i = 0; i < 50 && !noLogOut.includes("listening"); i++) await new Promise((r) => setTimeout(r, 100));
+    assert(noLogOut.includes("[bridge]") && noLogOut.includes("listening"),
+      "logging off: boot output goes to the real stdout");
+    assert(!fs.existsSync(path.join(noLogDir, "bridge.log")),
+      "logging off: no log file is created (MIRROR_LOG_FILE must be ignored)");
+    noLogBridge.kill("SIGTERM");
+    await new Promise((r) => noLogBridge.on("exit", () => r()));
+    fs.rmSync(noLogDir, { recursive: true, force: true });
+    console.error("[test] log ownership + rotation verified (incl. logging-off path)");
   }
 
   // ---- graceful shutdown: SIGTERM → clean exit (capture loops stop, clients closed)

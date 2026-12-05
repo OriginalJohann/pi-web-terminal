@@ -1,5 +1,8 @@
-// Bridge log: the bridge owns its log file (default ~/.pi/mirror/bridge.log,
-// overridable via MIRROR_LOG_FILE). It redirects console.log/console.error to
+// Bridge log: the bridge owns its log file. Default is the runtime state dir
+// passed by the extension (MIRROR_STATE_DIR/<...>/bridge.log — the extension
+// dir's .runtime/); MIRROR_LOG_FILE overrides the exact file (tests); if
+// neither is set (e.g. the bridge running standalone) it falls back to
+// ~/.pi/mirror/bridge.log. It redirects console.log/console.error to
 // an append stream and rotates at 1 MB (rename -> .1, reopen), so the log
 // can't grow unbounded. The extension also pipes the child's stdout/stderr
 // into the same file as a safety net for boot errors that happen before this
@@ -9,14 +12,28 @@
 //
 // This module is imported by server.mjs and does the redirection at import
 // time, so every subsequent console.* call in the process lands in the log.
+//
+// Logging can be switched OFF via the extension config ("logging": false in
+// mirror.json — the extension passes MIRROR_LOGGING=0 at spawn). Then there is
+// NO log file, NO rotation, and console.* go to the real stdout (the extension
+// closes its pipe, so nothing is written anywhere). Note: with logging off,
+// boot-fatal errors are visible nowhere — that is the trade the user opted
+// into; the default is on for exactly this reason.
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 
-export const LOG_FILE = process.env.MIRROR_LOG_FILE || path.join(process.env.MIRROR_HOME || os.homedir(), ".pi", "mirror", "bridge.log");
+const LOGGING_ENABLED = (process.env.MIRROR_LOGGING ?? "1").trim().toLowerCase() !== "0" && (process.env.MIRROR_LOGGING ?? "1").trim().toLowerCase() !== "false";
+
+export const LOG_FILE = LOGGING_ENABLED
+  ? (process.env.MIRROR_LOG_FILE
+    || (process.env.MIRROR_STATE_DIR ? path.join(process.env.MIRROR_STATE_DIR, "bridge.log") : null)
+    || path.join(process.env.MIRROR_HOME || os.homedir(), ".pi", "mirror", "bridge.log"))
+  : null;
 const LOG_MAX_BYTES = 1024 * 1024; // 1 MB
 let logStream = null;
 function openLogStream() {
+  if (!LOGGING_ENABLED || !LOG_FILE) return;
   try {
     fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
     logStream = fs.createWriteStream(LOG_FILE, { flags: "a" });
@@ -25,6 +42,7 @@ function openLogStream() {
   }
 }
 function rotateLog() {
+  if (!LOGGING_ENABLED || !LOG_FILE) return;
   try {
     if (fs.existsSync(LOG_FILE) && fs.statSync(LOG_FILE).size > LOG_MAX_BYTES) {
       if (logStream) logStream.close();
