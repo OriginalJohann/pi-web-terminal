@@ -395,8 +395,16 @@ export default function (pi: ExtensionAPI) {
     keepAliveTimer.unref?.();
   });
 
-  pi.on("session_shutdown", (_event: any, _ctx: any) => {
+  pi.on("session_shutdown", (event: any, _ctx: any) => {
     if (keepAliveTimer) { clearInterval(keepAliveTimer); keepAliveTimer = null; }
+    // Only "quit" means this pane goes away. /reload (and new/resume/fork)
+    // keep the SAME process and SAME pane — $TMUX_PANE never changes — so the
+    // 500 ms deregister DELETE would land AFTER the fresh session_start
+    // re-registered the pane (the timer's guard compares regId(), which reads
+    // the unchanged env) and wipe the new registration + shared flag: the UI
+    // showed "session ended" although pi kept running. On non-quit the new
+    // instance's session_start re-registers; nothing to clean up here.
+    if (event?.reason !== "quit") return;
     scheduleDeregister();
   });
 
