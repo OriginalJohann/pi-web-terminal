@@ -30,7 +30,7 @@ const CAPTURE_INTERVAL_MS = 150;
 // The bridge sends min(N, what the pane actually remembers) — the pane's real
 // memory is its tmux history-limit, which the extension sets on the tmux
 // server from the same config value.
-const SCROLLBACK_LINES = Math.max(1, Number(process.env.MIRROR_HISTORY_LIMIT) || 20000);
+export const SCROLLBACK_LINES = Math.max(1, Number(process.env.MIRROR_HISTORY_LIMIT) || 20000);
 
 // id -> { id, tmuxTarget, cwd, sessionFile, pid, shared, createdAt,
 //         clients: Set<WebSocket>,  // connected WS clients for this session

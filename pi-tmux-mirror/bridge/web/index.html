@@ -201,7 +201,15 @@ const $ = (id) => document.getElementById(id);
 // scrollable). The server still drives term.resize(cols, rows); the font is a
 // purely client-side fit, recomputed on each size frame and on resize.
 let term = new Terminal({
-  cursorBlink: false, cursorInactive: true, fontSize: 13, scrollback: 10000,
+  // The scrollback identifier below is a serve-time placeholder: the bridge
+  // (server.mjs) substitutes it with the configured historyLimit
+  // (MIRROR_HISTORY_LIMIT / registry SCROLLBACK_LINES), so the web UI can
+  // scroll back exactly as far as the scrollback frame sends. Never open
+  // this file directly from disk — the unsubstituted placeholder is a
+  // ReferenceError; go through the bridge. xterm reads scrollback only at
+  // Terminal construction, hence the placeholder instead of a client-side
+  // config fetch.
+  cursorBlink: false, cursorInactive: true, fontSize: 13, scrollback: __SCROLLBACK__,
   // disableStdin: no hidden textarea, no keyboard listener — tapping the
   // terminal can never open a writing input. Selection/copy is untouched;
   // ALL typed input flows through the composer below. Toolbar buttons and

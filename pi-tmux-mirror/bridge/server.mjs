@@ -46,7 +46,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import { buildCommandList } from "./commands.mjs";
 import { findTmuxBin, tmuxExec } from "./tmux.mjs";
 import { initAuth, checkAuth, checkToken, resolveTokenFile } from "./auth.mjs";
-import { registry, broadcast, sessionPublic, sharedSessions, broadcastSessions, startCapture, stopCapture, deliverInitial, registerSession, startLivenessSweep } from "./registry.mjs";
+import { registry, broadcast, sessionPublic, sharedSessions, broadcastSessions, startCapture, stopCapture, deliverInitial, registerSession, startLivenessSweep, SCROLLBACK_LINES } from "./registry.mjs";
 
 // Port must be in networking.firewall.allowedTCPPorts on the NixOS host.
 const PORT = Number(process.env.MIRROR_PORT || 30840);
@@ -264,7 +264,21 @@ async function requestHandler(req, res) {
           "cache-control": "no-cache",
           "content-security-policy": csp,
         });
-        res.end(fs.readFileSync(fp));
+        let body = fs.readFileSync(fp);
+        // index.html: the xterm scrollback must track the configured
+        // historyLimit (MIRROR_HISTORY_LIMIT -> SCROLLBACK_LINES), or the
+        // web UI could never scroll back as far as the bridge's scrollback
+        // frame sends. The number is substituted at serve time (xterm reads
+        // scrollback only at Terminal construction, so the client cannot
+        // learn it later from an endpoint); the sentinel is replaced per
+        // request, so a mirror.json change is live after the next bridge
+        // start — no file edit, no cache (the page is no-cache anyway).
+        // Replace the exact option line (a bare sentinel replace would hit the
+        // comment mentioning it first and leave the option unsubstituted).
+        if (f.endsWith("index.html"))
+          body = String(body).replace(
+            "scrollback: __SCROLLBACK__", `scrollback: ${SCROLLBACK_LINES}`);
+        res.end(body);
         return;
       }
     }

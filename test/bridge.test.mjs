@@ -375,6 +375,12 @@ async function main() {
   assert(uiRes.status === 200, "GET / serves the UI");
   const csp = uiRes.headers.get("content-security-policy");
   assert(csp && csp.includes("default-src 'self'"), "GET / carries a CSP header (default-src 'self')");
+  // The xterm scrollback in the served page must equal the bridge's
+  // MIRROR_HISTORY_LIMIT (200 here): the web UI scrolls back exactly as far
+  // as the scrollback frame can send, and the raw sentinel must never ship.
+  const uiBody = await uiRes.text();
+  assert(uiBody.includes("scrollback: 200,"), "served UI carries the configured scrollback (200)");
+  assert(!uiBody.includes("__SCROLLBACK__"), "served UI has no unsubstituted __SCROLLBACK__ sentinel");
 
   // ---- token rate limit: wrong tokens on GET /sessions lock the IP (the
   // token gate shares the /auth lockout table), even with a correct token
