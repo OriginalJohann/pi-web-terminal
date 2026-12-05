@@ -32,7 +32,7 @@ pi-web-terminal/
         ├── commands.mjs          # pure slash-command list builder (manifest + prompt templates + static built-ins)
         ├── tmux.mjs              # shared tmux binary resolution (MIRROR_TMUX > PATH > /nix/store) + tmuxExec (capture/send-keys/has-session/kill-pane); used by registry.mjs, server.mjs and the extension (index.ts)
         ├── web/
-        │   ├── index.html        # mobile UI (composer = only writing input; read-only xterm; slash-command autocomplete); PWA: theme tokens on :root, status dot, manifest/icon links. `scrollback: __SCROLLBACK__` is a sentinel the bridge substitutes at serve time (server.mjs) with SCROLLBACK_LINES — the client scrollback follows historyLimit
+        │   ├── index.html        # mobile UI (composer = only writing input; read-only xterm; slash-command autocomplete — closes on outside tap); PWA: theme tokens on :root, status dot, manifest/icon links. `scrollback: __SCROLLBACK__` is a sentinel the bridge substitutes at serve time (server.mjs) with SCROLLBACK_LINES — the client scrollback follows historyLimit
         │   ├── manifest.json     # PWA manifest (installable home-screen app; standalone, #0b0e14, icon.svg)
         │   ├── icon.svg          # PWA icon + favicon (dark tile, terminal-green π, mirror arrow)
         │   ├── commands.js       # pure client autocomplete helpers (matchCommands/buildCompletion), shared with tests

@@ -550,6 +550,17 @@ function completeCmd(cmd) {
   composer.focus();
   $("cmds").classList.add("hidden");
 }
+// Tap/click anywhere OUTSIDE the dropdown dismisses it (the fixed list would
+// otherwise stay up and cover the composer/terminal until the text no longer
+// matches). Presses inside the composer are exempt — they re-filter via the
+// input event, which re-opens the list while the command prefix still
+// matches, and the keyboard stays on the field. pointerdown (not click) so
+// the list closes before the tap's focus change could race the re-render.
+document.addEventListener("pointerdown", (e) => {
+  if ($("cmds").classList.contains("hidden")) return;
+  if (e.target.closest("#cmds") || e.target === composer) return;
+  $("cmds").classList.add("hidden");
+});
 // Composer key handling (replaces the old Enter-only listener):
 //   Enter = send ALWAYS (the invariant — verbatim, dropdown or not);
 //   dropdown open: Tab completes the highlighted row (no focus move),
