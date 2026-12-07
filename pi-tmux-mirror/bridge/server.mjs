@@ -46,7 +46,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import { buildCommandList } from "./commands.mjs";
 import { findTmuxBin, tmuxExec } from "./tmux.mjs";
 import { initAuth, checkAuth, checkToken, resolveTokenFile } from "./auth.mjs";
-import { registry, broadcast, sessionPublic, sharedSessions, broadcastSessions, startCapture, stopCapture, deliverInitial, registerSession, startLivenessSweep, SCROLLBACK_LINES } from "./registry.mjs";
+import { registry, broadcast, sessionPublic, sharedSessions, broadcastSessions, startCapture, stopCapture, deliverInitial, registerSession, rememberSharedState, seedFromTmux, startLivenessSweep, SCROLLBACK_LINES } from "./registry.mjs";
 
 // Port must be in networking.firewall.allowedTCPPorts on the NixOS host.
 const PORT = Number(process.env.MIRROR_PORT || 30840);
@@ -67,28 +67,26 @@ function getCommands() {
   return commandCache.list;
 }
 const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "web");
+// Startup registry seed (see seedFromTmux in registry.mjs): a full socket
+// path, or "default" for the tmux default socket. Unset = no seed (standalone
+// `node server.mjs` and the test harness's default-socket bridge — the latter
+// would otherwise seed pane ids that collide with the test server's own ids,
+// which restart per fresh server). The extension passes the socket derived
+// from $TMUX, i.e. "default" when $TMUX is unset.
+const seedEnv = process.env.MIRROR_TMUX_SOCKET;
+const SEED_TMUX_SOCKET = seedEnv === undefined ? null : seedEnv === "default" ? null : seedEnv;
 // The shared-password file path (for logging); the auth logic itself lives in
 // auth.mjs (initAuth/checkAuth/checkToken).
 const TOKEN_FILE = resolveTokenFile();
 initAuth();
 
 // ---------------------------------------------------------------- nerd font
-// The web terminal needs a font with Nerd Font icon codepoints (pi's TUI icons).
-// Bundled WOFF2 (system-agnostic: NixOS, Linux, macOS, anywhere). No network,
-// no system font scanning.
-let nerdFontCache = { reg: null, bold: null };
-function findNerdFonts() {
-  if (nerdFontCache.reg || nerdFontCache.bold) return nerdFontCache;
-  const dir = path.dirname(fileURLToPath(import.meta.url));
-  // bundled WOFF2 only — the @font-face in index.html asks for /font.woff2
-  nerdFontCache.reg = path.join(dir, "nerdfont.woff2");
-  nerdFontCache.bold = path.join(dir, "nerdfont-bold.woff2");
-  return nerdFontCache;
-}
+// The web terminal needs a font with Nerd Font icon codepoints (pi's TUI
+// icons). Bundled WOFF2 next to this file (system-agnostic: NixOS, Linux,
+// macOS, anywhere) — the @font-face in index.html asks for /font.woff2.
 function serveFont(res, kind) {
-  findNerdFonts();
-  const f = kind === "bold" ? nerdFontCache.bold : nerdFontCache.reg;
-  if (!f || !fs.existsSync(f)) { res.writeHead(404); res.end(); return; }
+  const f = path.join(path.dirname(fileURLToPath(import.meta.url)), kind === "bold" ? "nerdfont-bold.woff2" : "nerdfont.woff2");
+  if (!fs.existsSync(f)) { res.writeHead(404); res.end(); return; }
   const data = fs.readFileSync(f);
   res.writeHead(200, { "content-type": "font/woff2", "content-length": data.length, "cache-control": "public, max-age=31536000, immutable" });
   res.end(data);
@@ -157,14 +155,30 @@ async function requestHandler(req, res) {
       let id = sessMatch[1];
       try { id = decodeURIComponent(id); } catch { /* keep raw */ }
       if (req.method === "PATCH") {
-        // loopback, or token-authenticated (web UI renames from the phone)
-        const authed = isLoopback(req) || checkToken(req.socket.remoteAddress, url.searchParams.get("token")).ok;
+        // loopback (extension: /mirror share/unshare, keep-alive repairs), or
+        // token-authenticated (web UI renames/shares from the phone). The
+        // source lands in the log — shared changes are otherwise the
+        // primary "why did my session disappear from the list?" event.
+        const fromWeb = !isLoopback(req);
+        const authed = !fromWeb || checkToken(req.socket.remoteAddress, url.searchParams.get("token")).ok;
         if (!authed) return sendJson(res, 401, { error: "bad token" });
         const s = registry.get(id);
         if (!s) return sendJson(res, 404, { error: "no such session" });
         const body = JSON.parse(await readBody(req) || "{}");
-        if ("shared" in body) s.shared = !!body.shared;
-        if (typeof body.name === "string") s.name = body.name;
+        if ("shared" in body && !!body.shared !== s.shared) {
+          console.log(`[bridge] PATCH ${id}: shared ${s.shared}→${!!body.shared} (${fromWeb ? "web UI" : "extension"})`);
+          s.shared = !!body.shared;
+          // An explicit share/unshare is a state change for the PANE, not just
+          // this registration: record it so a later session_shutdown→re-
+          // register of the same pane inherits it (a /mirror stop must not be
+          // undone by the pane's pi cycling, and a /mirror start must survive
+          // it too). See rememberSharedState in registry.mjs.
+          rememberSharedState(s.tmuxTarget, s.shared);
+        }
+        if (typeof body.name === "string" && body.name !== s.name) {
+          console.log(`[bridge] PATCH ${id}: name "${s.name}"→"${body.name}" (${fromWeb ? "web UI" : "extension"})`);
+          s.name = body.name;
+        }
         broadcastSessions(); // shared flag / name changed → push to clients
         sendJson(res, 200, { ok: true });
         return;
@@ -175,9 +189,11 @@ async function requestHandler(req, res) {
           // drop the registration and tear down its capture loop; connected
           // clients are closed (they are watching a session that no longer
           // exists)
+          console.log(`[bridge] DELETE ${id} (extension: /mirror stop or session_shutdown) — dropping registration`);
           registry.delete(id);
           stopCapture(s, true); // registration gone: no future capture
           for (const ws of s.clients) if (ws.readyState === WebSocket.OPEN) ws.close(1000, "session deleted");
+          broadcastSessions(); // left the shared list
         }
         sendJson(res, 200, { ok: true });
         return;
@@ -199,6 +215,7 @@ async function requestHandler(req, res) {
       try { closeId = decodeURIComponent(closeId); } catch { /* keep raw */ }
       const s = registry.get(closeId);
       if (!s) return sendJson(res, 404, { error: "no such session" });
+      console.log(`[bridge] close ${closeId}: killing pane ${s.tmuxTarget} (${isLoopback(req) ? "extension" : "web UI"})`);
       // kill only the registered pane — a tmux session can host panes that
       // are NOT shared (other shells, other tools); kill-session would take
       // those down with it. tmux closes the session automatically if this
@@ -436,4 +453,23 @@ listenServer.listen(PORT, "0.0.0.0", () => {
   ips.forEach((ip) => console.log(`[bridge] LAN URL: ${proto}://${ip}:${PORT}`));
   console.log(`[bridge] serving from ${WEB_DIR} (script dir: ${path.dirname(fileURLToPath(import.meta.url))})`);
   console.log(`[bridge] auth token file: ${TOKEN_FILE}`);
+  // Effective config in one line — "which bridge is this, and what was it
+  // told?" is answerable from the log alone (state dir is where .runtime
+  // lives; the extension resolves it, the bridge only inherits it).
+  console.log(`[bridge] config: historyLimit=${SCROLLBACK_LINES}, stateDir=${process.env.MIRROR_STATE_DIR || "(unset)"}, seed=${seedEnv === undefined ? "disabled (MIRROR_TMUX_SOCKET unset)" : SEED_TMUX_SOCKET || "default"}`);
+  // Restore shared sessions from the live tmux server (bridge-restart
+  // recovery — the registry is in-memory; see seedFromTmux). Fire-and-forget:
+  // the scan is a few ms and never throws (seedFromTmux catches everything
+  // and returns a count). Skipped when MIRROR_TMUX_SOCKET is unset.
+  if (seedEnv !== undefined) {
+    seedFromTmux(SEED_TMUX_SOCKET).then((n) => {
+      if (n) {
+        console.log(`[bridge] seed: done — ${n} shared session(s) restored from tmux`);
+        broadcastSessions(); // push the restored list to already-connected clients
+      }
+      // n === 0 is NOT logged here: seedFromTmux already says WHY (no
+      // server on the socket / no pi-phone-* session) — that is the line
+      // that matters when debugging "why is the list empty?".
+    });
+  }
 });

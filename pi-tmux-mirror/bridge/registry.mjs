@@ -41,6 +41,32 @@ export const SCROLLBACK_LINES = Math.max(1, Number(process.env.MIRROR_HISTORY_LI
 //         closed: boolean }         // capture stopped (all clients gone or pane dead)
 export const registry = new Map();
 
+// Last shared state per PANE TARGET (not per registration id). The registry
+// is keyed by id ("pi:<pane>") and a session_shutdown DELETE removes the whole
+// entry — but the shared state is a property of the MIRROR (the pane), not of
+// the registration: a pi session_shutdown (quit) is indistinguishable to the
+// bridge from a /mirror stop, yet the pane keeps running and its next
+// session_start re-POSTs shared:false, which used to be final — the shared
+// flag silently died with the registration and the session vanished from the
+// phone after every /reload, /new, /resume or /fork. Remembering the state
+// per target lets a fresh registration inherit it: session_shutdown (which
+// neither shares nor unshares) leaves the record untouched, while an explicit
+// /mirror stop (PATCH shared=false) records false, so a stopped mirror stays
+// stopped even if the pane's pi cycles again. The key is the pane id because
+// it is unique per live tmux server and tmux never reuses it (ids only
+// increase), so a "new" pane can never inherit a dead pane's state.
+const lastSharedByTarget = new Map();
+
+// Record the shared state of a pane target. Called from registerSession (a
+// fresh id inherits the recorded state, then records its own effective
+// state) and from the PATCH handler (an explicit /mirror start|stop or web
+// UI toggle is the only place the flag changes on a LIVE registration —
+// without recording it there, a /mirror stop would not survive a later
+// session_shutdown→re-register: the map would still say "shared").
+export function rememberSharedState(tmuxTarget, shared) {
+  lastSharedByTarget.set(tmuxTarget, shared);
+}
+
 // Send a frame to every connected client of one session (fan-out). The
 // capture loop is per session (one 150 ms capture regardless of how many
 // phones are connected), so frames are broadcast to all of them.
@@ -127,7 +153,19 @@ export function startCapture(s) {
       // non-zero for a dead pane or dead session ("can't find pane"), so
       // alive === false means the mirror target is gone.
       const alive = await tmuxExec(s, ["has-session", "-t", s.tmuxTarget]).catch(() => false);
-      if (alive) { console.warn(`[bridge] capture failed for ${s.id} — pane still alive, retrying`); return; }
+      if (alive) {
+        // Throttled: while the failure persists this runs every 150 ms tick —
+        // unthrottled it would rotate the 1 MB log ~6 lines/second and the
+        // whole history window. First failure is logged immediately, then
+        // at most one reminder per 30 s (a state that self-heals shows up
+        // as "warning, then quiet").
+        const now = Date.now();
+        if (now - (s.lastCaptureFailLog ?? 0) >= 30000) {
+          s.lastCaptureFailLog = now;
+          console.warn(`[bridge] capture failed for ${s.id} — pane still alive, retrying (repeats every 30 s while it lasts)`);
+        }
+        return;
+      }
       // The mirror target is gone: tell every connected client, stop the
       // capture. (The liveness sweep would drop the registration anyway.)
       broadcast(s, JSON.stringify({ type: "closed", reason: "tmux session ended" }));
@@ -211,7 +249,25 @@ export async function sendHistoryFrame(s, ws) {
   try {
     raw = await tmuxExec(s, ["capture-pane", "-p", "-e", "-S", `-${SCROLLBACK_LINES}`, "-t", s.tmuxTarget]);
   } catch { return; } // pane dead: the normal capture failure path reports `closed`
-  const rows = s.lastSize ? s.lastSize.rows : 24;
+  // Rows to strip = the pane's REAL height (the visible part the screen
+  // frame redraws). s.lastSize is only set once a capture is running
+  // (mid-stream join — free); on a FRESH connect it is always null, so
+  // query the height once per connect (one tmux call, not per tick). The
+  // old "lastSize or 24" made lastSize's null-on-connect the hot path: on
+  // every pane taller than 24 rows (the /mirror-phone default is 100)
+  // the bottom visible rows were kept in the history frame and duplicated
+  // into the client's scrollback by the screen frame that follows.
+  // 24 remains the fallback only if that query itself fails (same silent
+  // degradation as before; a dead pane is reported by the capture path).
+  let rows = s.lastSize ? s.lastSize.rows : null;
+  if (!rows) {
+    try {
+      const out = await tmuxExec(s, ["display-message", "-p", "-t", s.tmuxTarget, "#{window_height}"]);
+      const m = (out || "").trim().split("\n").pop().match(/^(\d+)$/);
+      if (m) rows = Number(m[1]);
+    } catch { /* pane hiccup/dead: fall through to 24 */ }
+  }
+  if (!rows) rows = 24;
   const lines = normalizeScreen(raw);
   const history = lines.slice(0, lines.length - rows); // empty when no history
   if (history.length) ws.send(history.join("\r\n"));
@@ -236,6 +292,18 @@ export function registerSession(id, body) {
     return null;
   const prev = registry.get(id);
   if (!prev) {
+    // First registration (also every seeded pane at bridge boot): this is
+    // the moment a session (re-)appears, so log what it appears AS —
+    // "why is X missing/unshared?" starts with the line that registered it.
+    // A fresh id inherits the pane's last shared state (see lastSharedByTarget
+    // above): body.shared only decides when the pane has never been shared
+    // here (a brand-new pane), which is the keep-alive's shared:false default.
+    const inherited = lastSharedByTarget.has(body.tmuxTarget);
+    const shared = body.shared === true || (inherited && lastSharedByTarget.get(body.tmuxTarget));
+    if (shared && body.shared !== true)
+      console.log(`[bridge] ${id}: inherited shared=true from last state of pane ${body.tmuxTarget} (re-registration after registry loss)`);
+    console.log(`[bridge] register ${id}: shared=${shared} target=${body.tmuxTarget} socket=${body.tmuxSocket || "default"} name="${body.name || ""}" cwd=${body.cwd || ""}`);
+    rememberSharedState(body.tmuxTarget, shared);
     registry.set(id, {
       id,
       name: body.name || "",
@@ -244,7 +312,7 @@ export function registerSession(id, body) {
       cwd: body.cwd || "",
       sessionFile: body.sessionFile || "",
       pid: body.pid || null,
-      shared: body.shared === true,
+      shared,
       createdAt: Date.now(),
       clients: new Set(),
       timer: null,
@@ -255,15 +323,93 @@ export function registerSession(id, body) {
       bootQueue: Promise.resolve(), // connect handshake chain (history -> full frame)
     });
   } else {
-    // re-registration: update the tmux connection fields; preserve name,
-    // shared, createdAt and the capture state
+    // re-registration (keep-alive / bridge-restart recovery): update the
+    // tmux connection fields; preserve name, shared, createdAt and the
+    // capture state. Note: body.shared is NOT applied here — the keep-alive
+    // always POSTs shared:false and the bridge keeps the existing flag, so a
+    // shared flag change on this path would be a log of a non-event. Shared
+    // changes land in the PATCH handler.
+    const targetFrom = prev.tmuxTarget;
     prev.tmuxTarget = body.tmuxTarget;
     prev.tmuxSocket = body.tmuxSocket || null;
     prev.cwd = body.cwd || "";
     prev.sessionFile = body.sessionFile || "";
     prev.pid = body.pid || null;
+    // The 60 s keep-alive re-POSTs with no changes — log only a target
+    // change (rare: pane handover), otherwise every session would add a
+    // line a minute for nothing.
+    if (targetFrom !== body.tmuxTarget)
+      console.log(`[bridge] re-register ${id}: target ${targetFrom}→${body.tmuxTarget}`);
   }
   return registry.get(id);
+}
+
+// Seed the registry from a live tmux server (bridge startup). Without this,
+// a bridge restart leaves the phone's session list empty until every pane's
+// pi keep-alive re-POSTs — up to 60 s later — and even then the session is
+// NOT restored: the first registration after the registry is lost takes
+// `shared` from the body, and the keep-alive always sends shared:false, so a
+// previously shared session would silently become unshared (pane alive,
+// invisible in the app, /mirror start never re-run). The seed restores the
+// invariant this system itself creates: every tmux session named pi-phone-*
+// was spawned by /mirror-phone, i.e. it is a shared phone mirror. Each pane
+// is re-registered with shared:true plus the id/tmuxTarget/socket/name/cwd/
+// pid that tmux itself reports; sessionFile is unknown here (informational
+// only — the pane's own keep-alive merges the real value on its next tick,
+// and re-registration preserves shared/name).
+// Best-effort scan, not a hard dependency: no tmux server on the socket (or
+// a failed query) seeds nothing — the keep-alive path works as before.
+// Returns the number of seeded panes.
+export async function seedFromTmux(tmuxSocket = null, prefix = "pi-phone-") {
+  const pseudo = { tmuxSocket }; // tmuxExec only reads s.tmuxSocket
+  let names;
+  try {
+    names = (await tmuxExec(pseudo, ["list-sessions", "-F", "#{session_name}"]))
+      .trim().split("\n").filter(Boolean);
+  } catch {
+    // no tmux server on this socket — nothing to seed. Distinguish the
+    // cause in the log: "empty list" (the bug this seed fixes) has a very
+    // different first step than "the socket has no server" (the pane's
+    // $TMUX pointed at the wrong socket / the server died).
+    console.log(`[bridge] seed: no tmux server on socket ${tmuxSocket || "default"} — nothing to seed`);
+    return 0;
+  }
+  const mirrors = names.filter((n) => n.startsWith(prefix));
+  if (mirrors.length === 0)
+    // server is alive but holds no pi-phone-* session — e.g. the extension
+    // ran with the wrong MIRROR_TMUX_SOCKET (a socket that has a tmux
+    // server but no mirrors). Must be visible, not silent.
+    console.log(`[bridge] seed: tmux server on ${tmuxSocket || "default"} has no ${prefix}* session(s) — nothing to seed`);
+  let seeded = 0;
+  for (const name of mirrors) {
+    let panes;
+    try {
+      panes = (await tmuxExec(pseudo, ["list-panes", "-t", name, "-F", "#{pane_id} #{pane_current_path} #{pane_pid}"]))
+        .trim().split("\n").filter(Boolean);
+    } catch {
+      // session raced away (killed mid-seed) — skip, but say so: a mirror
+      // that vanished between the list and the pane query should not look
+      // like "seeded fine, list empty later".
+      console.log(`[bridge] seed: session ${name} gone before pane query — skipped`);
+      continue;
+    }
+    for (const line of panes) {
+      // "<pane_id> <cwd...> <pid>": the pane id and pid are single tokens, the
+      // cwd is everything between (it may contain spaces).
+      const m = line.match(/^(\S+) (.*) (\d+)$/);
+      if (!m) continue; // unexpected format — skip rather than register garbage
+      registerSession(`pi:${m[1]}`, {
+        name,
+        tmuxTarget: m[1],
+        tmuxSocket,
+        cwd: m[2],
+        pid: Number(m[3]),
+        shared: true, // phone mirrors are shared by construction (see above)
+      });
+      seeded++;
+    }
+  }
+  return seeded;
 }
 
 // Liveness sweep: drop registrations whose tmux pane no longer exists

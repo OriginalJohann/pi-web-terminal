@@ -21,14 +21,28 @@ export function resolveTokenFile() {
   return process.env.MIRROR_TOKEN_FILE || path.join(os.homedir(), ".pi", "mirror", "token");
 }
 
-// The shared password file. Read on every check so the user can change the
-// password live (overwrite the file) without restarting the bridge.
+// The shared password file. Live password changes still work without a
+// restart: the file is watched by mtime, so any overwrite that updates
+// mtime (every real write) is picked up on the next check. A write that
+// lands in the SAME mtime tick would be missed until the next change —
+// accepted: the rate limiter still caps brute force, and the file can
+// always be re-written. statSync (cheap) on every check; readFileSync
+// only on first sight or mtime change (audit T8: the old code re-read
+// the file per request, so a hostile LAN client spinning wrong tokens
+// spun the disk on every attempt).
+let secretCache = { file: null, mtimeMs: -1, value: null };
 export function currentSecret(tokenFile = resolveTokenFile()) {
+  let st;
+  try { st = fs.statSync(tokenFile); }
+  catch { secretCache = { file: tokenFile, mtimeMs: -1, value: null }; return null; }
+  if (secretCache.file === tokenFile && secretCache.mtimeMs === st.mtimeMs) return secretCache.value;
+  let value = null;
   try {
     const t = fs.readFileSync(tokenFile, "utf8").trim();
-    if (t.length >= 4) return t;
+    if (t.length >= 4) value = t;
   } catch {}
-  return null;
+  secretCache = { file: tokenFile, mtimeMs: st.mtimeMs, value };
+  return value;
 }
 
 // Create the secret file only if it is missing entirely. An existing empty

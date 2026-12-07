@@ -10,7 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { findTmuxBin } from "./bridge/tmux.mjs";
+import { findTmuxBin, tmuxExec } from "./bridge/tmux.mjs";
 import { loadConfig } from "./bridge/config.mjs";
 
 const BRIDGE_PORT = Number(process.env.MIRROR_PORT || 30840);
@@ -118,7 +118,7 @@ function paneTarget(): string | null {
 // into the env's socket must probe first.
 async function tmuxPaneAlive(socket: string | null, pane: string | null): Promise<boolean> {
   if (!pane) return false;
-  try { await tmuxExec(socket, ["display-message", "-p", "-t", pane, ""]); return true; }
+  try { await tmuxExec({ tmuxSocket: socket }, ["display-message", "-p", "-t", pane, ""]); return true; }
   catch { return false; }
 }
 
@@ -134,20 +134,10 @@ async function tmuxPaneAlive(socket: string | null, pane: string | null): Promis
 // spawn paths, which are the only places panes get (re)created here.
 async function applyHistoryLimit(socket: string | null): Promise<void> {
   try {
-    await tmuxExec(socket, ["set-option", "-g", "history-limit", String(MIRROR_CFG.historyLimit)]);
+    await tmuxExec({ tmuxSocket: socket }, ["set-option", "-g", "history-limit", String(MIRROR_CFG.historyLimit)]);
   } catch (e) {
     logBridgeFail(`apply history-limit=${MIRROR_CFG.historyLimit} on tmux server FAILED: ${String(e)}`);
   }
-}
-
-function tmuxExec(socketPath: string | null, args: string[]): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const bin = findTmuxBin();
-    execFile(bin, [...(socketPath ? ["-S", socketPath] : []), ...args], { timeout: 5000 }, (err, stdout, stderr) => {
-      if (err) reject(new Error(err && (err as any).code === "ENOENT" ? `tmux not found (tried ${bin} on PATH; set MIRROR_TMUX to the tmux binary, e.g. from a nix-shell)` : stderr?.trim() || err.message));
-      else resolve(stdout);
-    });
-  });
 }
 
 // -- Bridge lifecycle -------------------------------------------------
@@ -193,12 +183,21 @@ async function ensureBridge(cwd: string): Promise<boolean> {
         MIRROR_HISTORY_LIMIT: String(MIRROR_CFG.historyLimit),
         MIRROR_LOGGING: MIRROR_CFG.logging ? "1" : "0",
         // runtime state (log/pid/manifest) lives in the extension dir's
-        // .runtime/ — the bridge writes its log + reads the manifest from the
-        // SAME place the extension does (see log.mjs / commands.mjs). The
-        // token stays in ~/.pi/mirror (MIRROR_TOKEN_FILE); the state dir is
-        // never exported when logging is off, so the bridge falls back to its
-        // own ~/.pi/mirror default in that case.
-        ...(MIRROR_CFG.logging ? { MIRROR_STATE_DIR: BRIDGE_STATE_DIR } : {}),
+        // .runtime/ — the bridge writes its log AND reads the command manifest
+        // from the SAME place the extension does (see log.mjs / commands.mjs).
+        // Exported unconditionally: with it unset, commands.mjs falls back to
+        // ~/.pi/mirror/commands.json and never sees the manifest the extension
+        // wrote into .runtime/ (audited bug: logging:false broke
+        // /api/commands / phone autocomplete silently). Logging-off only means
+        // the bridge writes no log file — MIRROR_STATE_DIR is inert there.
+        // The token stays in ~/.pi/mirror (MIRROR_TOKEN_FILE).
+        MIRROR_STATE_DIR: BRIDGE_STATE_DIR,
+        // Startup registry seed (bridge recovery): the socket the user's pi
+        // registers against — "default" when running outside tmux. Without
+        // this the bridge starts with an empty registry and the phone list
+        // stays empty across a bridge restart until each pane re-registers
+        // (keep-alive, up to 60 s) — and even then as shared:false.
+        MIRROR_TMUX_SOCKET: tmuxSocketPath() || "default",
       },
     });
     const pipeToLog = (d: Buffer) => { try { fs.appendFileSync(BRIDGE_LOG, d); } catch {} };
@@ -222,7 +221,7 @@ async function ensureBridge(cwd: string): Promise<boolean> {
 
 async function tmuxWindowInfo(socketPath: string | null, target: string) {
   try {
-    const out = (await tmuxExec(socketPath, ["display-message", "-p", "-t", target, "#{session_name}:#{window_index}"])).trim();
+    const out = (await tmuxExec({ tmuxSocket: socketPath }, ["display-message", "-p", "-t", target, "#{session_name}:#{window_index}"])).trim();
     return out.split("\n").pop() || null;
   } catch {
     return null;
@@ -266,7 +265,7 @@ async function registerWithBridge(sessionFile: string | undefined, cwd: string, 
   // (rename anytime: /mirror name <text> in pi, or ✎ in the web UI)
   let name = "";
   try {
-    const out = await tmuxExec(tmuxSocketPath(), ["display-message", "-p", "-t", paneTarget()!, "#{session_name}"]);
+    const out = await tmuxExec({ tmuxSocket: tmuxSocketPath() }, ["display-message", "-p", "-t", paneTarget()!, "#{session_name}"]);
     name = (out || "").trim();
   } catch {}
   if (!name && sessionFile) name = path.basename(sessionFile);
@@ -322,7 +321,11 @@ async function passwordFileState(): Promise<string> {
   try {
     const t = fs.readFileSync(TOKEN_FILE, "utf8").trim();
     if (t.length >= 4) return `password set (${t.length} chars)`;
-    return "password file EMPTY — auth disabled until you set one";
+    if (t.length === 0) return "password file EMPTY — auth disabled until you set one";
+    // auth.mjs:currentSecret treats <4 chars as "no secret" (auth disabled),
+    // so a short hand-edited file is NOT "set" — say so distinctly (audit T9).
+    // Keep the "4" in sync with that rule if the threshold ever moves.
+    return `password too short (${t.length} chars, min 4) — ignored, auth disabled`;
   } catch {
     return "password file missing — bridge will generate one on start";
   }
@@ -518,7 +521,7 @@ export default function (pi: ExtensionAPI) {
       });
       if (spawnErr) { ui.notify(`tmux spawn failed: ${spawnErr}`, "error"); return; }
       void applyHistoryLimit(socket); // this server now owns the mirrored pane
-      const newPane = (await tmuxExec(socket, ["list-panes", "-t", name, "-F", "#{pane_id}"]).catch(() => "")).trim().split("\n")[0] || "";
+      const newPane = (await tmuxExec({ tmuxSocket: socket }, ["list-panes", "-t", name, "-F", "#{pane_id}"]).catch(() => "")).trim().split("\n")[0] || "";
       // Did the forked pi register with the bridge? The handover message must
       // reflect that: if it never registered (slow start or crash), the phone
       // list stays empty — telling the user "complete" would be a lie.
@@ -615,7 +618,7 @@ export default function (pi: ExtensionAPI) {
       });
       if (spawnErr) { ui.notify(`/mirror-phone: tmux spawn failed: ${spawnErr}`, "error"); return; }
       void applyHistoryLimit(socket); // this server now owns the mirrored pane
-      const newPane = (await tmuxExec(socket, ["list-panes", "-t", name, "-F", "#{pane_id}"]).catch(() => "")).trim().split("\n")[0] || "";
+      const newPane = (await tmuxExec({ tmuxSocket: socket }, ["list-panes", "-t", name, "-F", "#{pane_id}"]).catch(() => "")).trim().split("\n")[0] || "";
       if (!newPane) { ui.notify(`/mirror-phone: session "${name}" has no pane (tmux error?)`, "error"); return; }
       const newId = `pi:${newPane}`;
       const share = () => bridgeRequest("PATCH", `/sessions/${encodeURIComponent(newId)}`, { shared: true }).catch(() => {});
@@ -623,22 +626,24 @@ export default function (pi: ExtensionAPI) {
       //  - pane DIED while waiting  -> say so, with the pane's last screen as evidence;
       //  - pane alive, not registered yet -> pi is slow (big forked session / model busy);
       //    keep waiting in the background (this pi stays alive) and share on discovery.
-      const paneAlive = () => tmuxExec(socket, ["display-message", "-p", "-t", newPane, ""]).then(() => true).catch(() => false);
+      // Pane liveness: the SAME probe as tmuxPaneAlive (one implementation,
+      // not a closure copy — audit T4). The pane can die between rounds
+      // (pi crash / user kill); waiting forever for a dead pane would lie.
       let registered = false;
       let lastScreen = "";
       // waitForRegistration probes the bridge each round; the pane liveness +
       // last-screen capture happen between rounds (stop early if the pane
       // died — the 60 s budget is the outer limit in both directions).
       if (await waitForRegistration(newId, 60000, async () => {
-        if (!(await paneAlive())) throw new Error("pane died"); // break out of the wait
-        lastScreen = (await tmuxExec(socket, ["capture-pane", "-p", "-t", newPane]).catch(() => "")).trim();
+        if (!(await tmuxPaneAlive(socket, newPane))) throw new Error("pane died"); // break out of the wait
+        lastScreen = (await tmuxExec({ tmuxSocket: socket }, ["capture-pane", "-p", "-t", newPane]).catch(() => "")).trim();
         await new Promise((r) => setTimeout(r, 500)); // pace the rounds like before (500 ms)
       })) {
         registered = true;
         await share(); // share exactly once: on discovery
       }
       if (!registered) {
-        if (!(await paneAlive())) {
+        if (!(await tmuxPaneAlive(socket, newPane))) {
           // pane is gone — show its last screen we captured (a dead pane can't be captured)
           // plus the captured stderr (a dead TTY screen is useless; the crash lands in the log)
           let logTail = "";
@@ -653,7 +658,7 @@ export default function (pi: ExtensionAPI) {
             await share();
             clearInterval(bg);
             ui.notify(`Phone mirror ready (late registration) — open ${lanUrl()} on your phone.\nAttach: ${findTmuxBin()} attach -t ${name}\nStop: /mirror-phone-stop`, "success");
-          } else if (!(await paneAlive())) {
+          } else if (!(await tmuxPaneAlive(socket, newPane))) {
             clearInterval(bg);
             let logTail = "";
             try { logTail = fs.readFileSync(paneLog, "utf8").trim().slice(-400); } catch {}
@@ -696,10 +701,10 @@ export default function (pi: ExtensionAPI) {
       // matching on this process's pid selects exactly the mirrors THIS pi
       // spawned — never other pi processes' mirrors, and never pi's own
       // session (which is never named pi-phone-*).
-      const names = (await tmuxExec(socket, ["list-sessions", "-F", "#{session_name}"]).catch(() => ""))
+      const names = (await tmuxExec({ tmuxSocket: socket }, ["list-sessions", "-F", "#{session_name}"]).catch(() => ""))
         .trim().split("\n").filter((n) => n.startsWith(`pi-phone-${process.pid}-`));
       if (!names.length) { ui.notify("mirror-phone-stop: no phone session to stop (this pi spawned none)", "info"); return; }
-      for (const n of names) await tmuxExec(socket, ["kill-session", "-t", n]).catch(() => {});
+      for (const n of names) await tmuxExec({ tmuxSocket: socket }, ["kill-session", "-t", n]).catch(() => {});
       ui.notify(`mirror-phone-stop: stopped ${names.length} phone session(s)`, "info");
     },
   });
@@ -726,7 +731,7 @@ export default function (pi: ExtensionAPI) {
         try {
           // liveness probe doubles as the session count; stale socket files
           // (dead server) fail the probe -> nothing to kill
-          const out = await tmuxExec(p, ["list-sessions", "-F", "#{session_name}"]);
+          const out = await tmuxExec({ tmuxSocket: p }, ["list-sessions", "-F", "#{session_name}"]);
           foreign.push({ path: p, out });
         } catch {
           // ECONNREFUSED/stale socket -> server not running
@@ -735,7 +740,7 @@ export default function (pi: ExtensionAPI) {
       if (!foreign.length) { ui.notify("mirror-cleanup: no other live tmux servers", "info"); return; }
       const summary = foreign.map((f) => `${f.path} (${f.out.trim() ? f.out.trim().split("\n").length : 0} session(s))`);
       if (!(await ui.confirm(`mirror-cleanup: kill ${foreign.length} tmux server(s)?\n\n` + summary.join("\n")))) return;
-      for (const f of foreign) await tmuxExec(f.path, ["kill-server"]).catch(() => {});
+      for (const f of foreign) await tmuxExec({ tmuxSocket: f.path }, ["kill-server"]).catch(() => {});
       ui.notify(`mirror-cleanup: killed ${foreign.length} server(s); kept ${own}`, "success");
     },
   });
@@ -762,14 +767,21 @@ export default function (pi: ExtensionAPI) {
       const ui = ctx.ui;
       let current = "";
       try { current = fs.readFileSync(TOKEN_FILE, "utf8").replace(/\n$/, ""); } catch {}
-      const text = await ui.editor("mirror password (empty = keep, blank out to clear):", current);
+      const text = await ui.editor("mirror password (empty = keep, blank out to clear; min 4 chars — shorter = auth STAYS disabled):", current);
       if (text !== null && text !== undefined && text !== "") {
         fs.mkdirSync(path.dirname(TOKEN_FILE), { recursive: true });
         fs.writeFileSync(TOKEN_FILE, text + "\n", { mode: 0o600 });
         // writeFileSync's mode only applies on creation — enforce 0600 on a
         // pre-existing file (a 0644 token would otherwise survive an edit).
         try { fs.chmodSync(TOKEN_FILE, 0o600); } catch {}
-        ui.notify("mirror password updated (live — no bridge restart needed)", "info");
+        if (text.trim().length < 4) {
+          // auth.mjs:currentSecret treats <4 chars as "no secret" — writing
+          // it does NOT set a password, it LEAVES auth disabled. Say so
+          // explicitly instead of the misleading "updated" (audit T9).
+          ui.notify(`mirror password written but only ${text.trim().length} chars — min is 4, so AUTH STAYS DISABLED until you set a longer one`, "warning");
+        } else {
+          ui.notify("mirror password updated (live — no bridge restart needed)", "info");
+        }
       } else {
         ui.notify("mirror password unchanged", "info");
       }

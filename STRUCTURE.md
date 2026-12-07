@@ -24,10 +24,10 @@ pi-web-terminal/
         ├── package.json          # node >=26; "test" script runs ../../test/bridge.test.mjs
         ├── nerdfont.woff2 / nerdfont-bold.woff2   # bundled Nerd Font (pi TUI glyphs, no system fonts)
         ├── server.mjs            # HTTP router + /stream WS wiring + lifecycle (listen/TLS, shutdown, startup validation). Imports the split modules below; the entry point.
-        ├── auth.mjs              # shared secret (token file) + /auth rate limiting (initAuth/currentSecret/checkAuth)
+        ├── auth.mjs              # shared secret (token file, mtime-cached — live changes picked up without restart) + /auth rate limiting (initAuth/currentSecret/checkAuth)
         ├── registry.mjs          # session registry Map + per-session capture loop + fan-out (broadcast/broadcastSessions) + liveness sweep (startLivenessSweep); scrollback cap SCROLLBACK_LINES from MIRROR_HISTORY_LIMIT
         ├── config.mjs            # mirror.json reader: loadConfig/resolveExtDir (defaults on absent/malformed); the extension is the only caller, passes values to the bridge as env
-        ├── log.mjs               # bridge.log ownership: console.* redirect to append stream + 1 MB rotation to bridge.log.1 (MIRROR_LOG_FILE override); imported first so redirection is active at load; MIRROR_LOGGING=0 disables all file logging
+        ├── log.mjs               # bridge.log ownership: console.* redirect to append stream + ISO-UTC timestamp on every line + 1 MB rotation to bridge.log.1 (MIRROR_LOG_FILE override); imported first so redirection is active at load; MIRROR_LOGGING=0 disables all file logging
         ├── screen.mjs            # pure screen helpers (normalize/diff)
         ├── commands.mjs          # pure slash-command list builder (manifest + prompt templates + static built-ins)
         ├── tmux.mjs              # shared tmux binary resolution (MIRROR_TMUX > PATH > /nix/store) + tmuxExec (capture/send-keys/has-session/kill-pane); used by registry.mjs, server.mjs and the extension (index.ts)

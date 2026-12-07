@@ -279,6 +279,16 @@ function testCheckToken() {
   assert.strictEqual(checkToken(ip, "wrong-token", file).ok, false, "wrong token fails");
   assert.strictEqual(checkToken(ip, null, file).ok, false, "missing token fails");
   assert.strictEqual(checkToken(ip, "", file).ok, false, "empty token fails");
+  // Live password change (audit T8, mtime cache): recreate the file with a
+  // new secret — the change must take effect without a restart (new inode
+  // ⇒ new mtime ⇒ cache miss). Separate IPs so the failure counts for `ip`
+  // stay exact for the lockout test below.
+  fs.rmSync(file);
+  fs.writeFileSync(file, "rotated-secret-456\n", { mode: 0o600 });
+  assert.strictEqual(checkToken("10.0.1.test", "rotated-secret-456", file).ok, true, "rotated token passes live (no restart)");
+  assert.strictEqual(checkToken("10.0.2.test", "secret-token-123", file).ok, false, "old token fails after rotation");
+  fs.rmSync(file);
+  fs.writeFileSync(file, "secret-token-123\n", { mode: 0o600 });
   // 5 consecutive failures (already at 1) lock the IP: even the correct token
   // is rejected while locked
   for (let i = 0; i < 4; i++) assert.strictEqual(checkToken(ip, "wrong-token", file).ok, false, `failure ${i + 2}`);
@@ -416,6 +426,63 @@ async function main() {
   const closeUnknown = await streamClose(port, token, "pi:does-not-exist");
   assert(closeUnknown.code === 4002 && closeUnknown.reason.toString() === "unknown session", "WS unknown session must close with 4002");
 
+  // ---- startup seed: a bridge restart must re-list shared sessions (the
+  // registry is in-memory; without the seed a restarted bridge sits empty
+  // until every pane's keep-alive re-POSTs — and a re-POST after registry
+  // loss re-registers as shared:false, so the session would be unshared).
+  // A second bridge on the test socket (MIRROR_TMUX_SOCKET): a pi-phone-*
+  // session must appear in GET /sessions as shared (name/cwd/pid from
+  // tmux itself) BEFORE anything re-registers it; a non-mirror session
+  // (the user's own tmux session) must NOT be seeded.
+  await tmux(bin, "new-session", "-d", "-s", "pi-phone-seed", "-x", "80", "-y", "24", "cat");
+  await tmux(bin, "new-session", "-d", "-s", "not-mirrored", "-x", "80", "-y", "24", "cat");
+  const seedPort = await freePort();
+  const seedLogDir = fs.mkdtempSync(path.join(os.tmpdir(), "mirror-seedlog-"));
+  const seedLog = path.join(seedLogDir, "bridge.log");
+  const seedProc = spawn(process.execPath, [SERVER], {
+    env: { ...process.env, MIRROR_PORT: String(seedPort), MIRROR_TOKEN_FILE: tokenFile,
+           MIRROR_HOME: testHome, MIRROR_AUTH_LOCK_MS: "200", MIRROR_HISTORY_LIMIT: "200",
+           MIRROR_TMUX_SOCKET: `/tmp/tmux-${process.getuid()}/${SOCK}`,
+           MIRROR_LOG_FILE: seedLog },
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+  let seedUp = false;
+  for (let i = 0; i < 50 && !seedUp; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    seedUp = (await fetch(`http://127.0.0.1:${seedPort}/healthz`).catch(() => null))?.ok === true;
+  }
+  assert(seedUp, "seed bridge did not start");
+  // The seed runs fire-and-forget after the listen callback (healthz may
+  // already answer), so poll until the seeded session is listed.
+  const seedList = await waitFor(async () => {
+    const r = await httpJson(seedPort, "GET", `/sessions?token=${token}`);
+    const s = r.json.sessions.find((x) => x.name === "pi-phone-seed");
+    return r.status === 200 && s || null;
+  }, 5000, "startup seed never listed the pi-phone-* session");
+  assert(seedList.shared === true, "seeded session must be shared (phone mirrors are shared by construction)");
+  assert(typeof seedList.tmuxTarget === "string" && seedList.tmuxTarget.startsWith("%"), "seeded tmuxTarget is a pane id");
+  assert(typeof seedList.pid === "number" && seedList.pid > 0, "seeded pid comes from tmux");
+  assert(typeof seedList.cwd === "string" && seedList.cwd.length > 0, "seeded cwd comes from tmux");
+  const seedAll = await httpJson(seedPort, "GET", `/sessions?token=${token}`);
+  assert(!seedAll.json.sessions.some((x) => x.name === "not-mirrored"), "non-mirror tmux sessions must not be seeded");
+  // logging: the seed must leave a debuggable trace — an ISO timestamp on
+  // every line, the config line (which socket was scanned), the per-pane
+  // register line (a first registration after registry loss is exactly the
+  // event "why is this (un)shared?" starts with), and the seed summary.
+  {
+    const seedLogLines = fs.readFileSync(seedLog, "utf8").trim().split("\n");
+    assert(seedLogLines.length > 0 && seedLogLines.every((l) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z /.test(l)), "every log line carries an ISO timestamp");
+    assert(seedLogLines.some((l) => l.includes("config:") && l.includes("seed=")), "config line states the effective seed socket");
+    assert(seedLogLines.some((l) => l.includes("register pi:") && l.includes("shared=true") && l.includes('name="pi-phone-seed"')), "seeded pane is logged as a first registration (shared=true, name from tmux)");
+    assert(!seedLogLines.some((l) => l.includes("register pi:") && l.includes("not-mirrored")), "non-mirror sessions leave no register line");
+    assert(seedLogLines.some((l) => /seed: done — 1 shared session\(s\) restored/.test(l)), "seed summary counts the restored panes");
+  }
+  seedProc.kill("SIGTERM");
+  await new Promise((r) => seedProc.on("exit", r));
+  fs.rmSync(seedLogDir, { recursive: true, force: true });
+  await tmuxAlive(bin, "kill-session", "-t", "pi-phone-seed");
+  await tmuxAlive(bin, "kill-session", "-t", "not-mirrored");
+
   // one session, two panes running `cat` (every byte we send is echoed)
   await tmux(bin, "new-session", "-d", "-s", "test", "-x", "80", "-y", "24", "cat");
   await tmux(bin, "split-window", "-t", "test", "cat");
@@ -473,6 +540,47 @@ async function main() {
   const abs = await httpJson(port, "POST", "/sessions", { id: "pi:abs", tmuxTarget: paneA, tmuxSocket: "/tmp/tmux-relay" });
   assert(abs.status === 200, "absolute tmuxSocket must be accepted");
   await httpJson(port, "DELETE", `/sessions/${encodeURIComponent("pi:abs")}`);
+  const absGone = await httpJson(port, "GET", `/sessions/${encodeURIComponent("pi:abs")}`);
+  assert(absGone.status === 404, "DELETE removes the registration");
+  // DELETE after a keep-alive re-POST (audit T6): the extension's deregister
+  // DELETE can land AFTER a new registration for the same id — the bridge
+  // must deterministically remove the CURRENT registration and stop its
+  // capture (the extension-side guard prevents the bad pairing; the bridge
+  // must behave predictably either way).
+  // real socket this time (the first pi:abs used a fake one on purpose, to
+  // test socket validation — capture needs a live socket for the closed
+  // frame below).
+  const abs2 = await httpJson(port, "POST", "/sessions", { id: "pi:abs", tmuxTarget: paneA, tmuxSocket: socketPath, name: "abs-repost" });
+  assert(abs2.status === 200, "re-POST after DELETE must re-register");
+  const absClient = await stream(port, token, "pi:abs");
+  assert(await waitFor(() => absClient.size(), 3000, "size frame abs2"), "abs re-POST capture runs");
+  const absDel = await httpJson(port, "DELETE", `/sessions/${encodeURIComponent("pi:abs")}`);
+  assert(absDel.status === 200, "DELETE after re-POST succeeds");
+  const absGone2 = await httpJson(port, "GET", `/sessions/${encodeURIComponent("pi:abs")}`);
+  assert(absGone2.status === 404, "DELETE after re-POST removes the CURRENT registration");
+  // DELETE closes the connected clients' sockets directly (no "closed" frame
+  // on that path — the socket IS the notice).
+  assert(await waitFor(() => absClient.w.readyState === WebSocket.CLOSED, 3000, "abs ws close"), "abs capture loop stopped: client socket closed");
+
+  // ---- the shared flag follows the PANE across registry loss (the flap that
+  // made sessions "die" in the app: session_shutdown DELETE, then the pane's
+  // pi re-POSTs shared:false on session_start — the flag must inherit from
+  // the pane's last state, not from the body). The pane id is the key: tmux
+  // ids only increase, so a genuinely new pane can never inherit a dead one.
+  const flapId = "pi:flap";
+  const flapState = () => httpJson(port, "GET", `/sessions/${encodeURIComponent(flapId)}`);
+  await reg(flapId, { shared: true });
+  assert((await flapState()).json.shared === true, "flap pane registered shared");
+  assert((await httpJson(port, "DELETE", `/sessions/${encodeURIComponent(flapId)}`)).status === 200);
+  await reg(flapId, { shared: false }); // the session_start re-POST shape
+  assert((await flapState()).json.shared === true, "shared flag survives DELETE→re-register of the same pane");
+  // ...but an explicit /mirror stop (PATCH shared:false on the live
+  // registration) must survive the SAME flap — otherwise a stopped mirror
+  // would silently reappear after every /new in that pane.
+  assert((await patch(flapId, { shared: false })).status === 200);
+  assert((await httpJson(port, "DELETE", `/sessions/${encodeURIComponent(flapId)}`)).status === 200);
+  await reg(flapId, { shared: false });
+  assert((await flapState()).json.shared === false, "an explicit /mirror stop survives the flap");
 
   // ---- WS input path (token from the throwaway file above — always runs)
   const a = await stream(port, token, idA);
@@ -556,7 +664,74 @@ async function main() {
   const cap = (await tmux(bin, "capture-pane", "-p", "-t", phonePane)).stdout;
   const capMax = Math.max(0, ...cap.replace(/\n+$/, "").split("\n").map((l) => l.length));
   assert(capMax <= 50, `capture-pane must cap at 50 cols, got max line ${capMax}`);
+  // Audit T1: a FRESH connect to this 100-row pane used to strip only the
+  // hardcoded 24 visible rows (lastSize is null on connect), so the bottom
+  // 76 VISIBLE lines landed in the plain history frame and the screen frame
+  // that follows duplicated them into the client's scrollback. The history
+  // frame must NOT contain the screen's bottom visible line, and must stay
+  // within historyLimit (MIRROR_HISTORY_LIMIT=200 for this bridge).
+  // Order matters: close ph FIRST — the last-client disconnect is what stops
+  // the capture loop and resets lastSize to null, so ps below takes exactly
+  // the fresh-connect (query) path the fix adds; with ph still open, ps
+  // would use the already-working lastSize path and this test would pass
+  // even without the fix.
   ph.w.close();
+  await new Promise((r) => setTimeout(r, 300)); // let the disconnect land
+  await tmuxAlive(bin, "send-keys", "-t", phonePane, "-l", Array.from({ length: 300 }, (_, i) => `phoneline ${String(i).padStart(3, "0")}`).join("\n"));
+  await new Promise((r) => setTimeout(r, 800)); // let the lines scroll into tmux history
+  // Same per-message collector as the hist section below (the shared
+  // stream() helper accumulates all text into one string — it cannot
+  // tell the two frames apart).
+  const psObs = await new Promise((resolve, reject) => {
+    const w = new WebSocket(`ws://127.0.0.1:${port}/stream?token=${token}&session=${encodeURIComponent(idPhone)}`);
+    const first = { esc: false, body: "" };
+    let scr = null, n = 0;
+    const done = () => { w.close(); resolve({ first, scr, n }); };
+    const backstop = setTimeout(() => { if (n < 2) done(); }, 3000);
+    w.on("message", (d) => {
+      const t = d.toString();
+      if (t.startsWith("{")) return; // control frames: not text
+      if (n === 0) { first.esc = t.startsWith("\u001b"); first.body = t; }
+      else if (scr === null && t.startsWith("\u001b")) scr = t;
+      n++;
+      if (n >= 2) { clearTimeout(backstop); done(); }
+    });
+    w.on("error", (e) => { clearTimeout(backstop); reject(new Error(`phone ws: ${e.message}`)); });
+    setTimeout(() => { clearTimeout(backstop); reject(new Error("phone ws open timeout")); }, 5000);
+  });
+  assert(psObs.n >= 2, "phone connect must deliver scrollback + screen frames");
+  // sendHistoryFrame is best-effort by design: a TRANSIENT capture failure
+  // on connect silently skips the history frame (a DEAD pane would instead
+  // be reported as "closed" by the capture path). If frame 1 is already the
+  // ESC screen frame, the capture hiccupped — skip the history asserts for
+  // this run rather than flake. When the frame IS present, it must be
+  // plain text (ESC there would be a corrupted frame kind, which the
+  // screen contract test pins separately).
+  if (psObs.first.esc) {
+    console.log("[test] phone history frame skipped this run (transient capture failure on connect)");
+  } else {
+    // Contract: the scrollback frame is (captured lines) - (REAL visible
+    // rows). The old code stripped the hardcoded 24 rows instead of the
+    // pane's 100, so on a 50x100 phone pane it shipped 76 VISIBLE lines
+    // into scrollback and the screen frame that follows duplicated them on
+    // the phone. The exact captured count varies with `cat` double-echo,
+    // so fetch it here (same -S -200 cap the bridge uses) and assert the
+    // difference, not absolutes.
+    const captured = (await tmux(bin, "capture-pane", "-p", "-t", phonePane, "-S", "-200")).stdout.replace(/\n+$/, "").split("\n");
+    assert(psObs.scr, "phone connect must deliver the ESC screen frame");
+    const histLines = psObs.first.body.split("\r\n");
+    assert(captured.length > 200, `phone pane must have history for this check (captured ${captured.length} lines)`);
+    assert(histLines.length === captured.length - 100,
+      `phone scrollback must strip the pane's REAL 100 visible rows (scrollback ${histLines.length} vs captured ${captured.length} - 100); the old 24-row strip kept ${captured.length - 24 - (captured.length - 100)} visible lines in it`);
+    // AND: the stripped block is the visible rows' TAIL (the last 100
+    // captured lines), so the first 100 captured lines (pure history) must
+    // all be in the scrollback frame. (Not asserted the other way: `cat`
+    // double-echoes, so a visible line's text legitimately also exists in
+    // the history — the exact-count check above is what pins the visible
+    // rows out.)
+    const allHistory = captured.slice(0, 100).every((l) => histLines.includes(l));
+    assert(allHistory, "scrollback frame keeps all of the first 100 captured (history) lines");
+  }
   await tmuxAlive(bin, "kill-session", "-t", "phone");
 
   // ---- scrollback on connect (phase 2, A1): a fresh client receives the
@@ -828,8 +1003,9 @@ async function main() {
     fs.writeFileSync(tokFile, "abc123def456");
     // 1.1 MB pre-filled log: the first write must rotate it to .1
     fs.writeFileSync(logFile, "x".repeat(1024 * 1024 + 1024));
+    const logPort = await freePort();
     const logBridge = spawn(process.execPath, [SERVER], {
-      env: { ...process.env, MIRROR_PORT: String(await freePort()), MIRROR_TOKEN_FILE: tokFile, MIRROR_LOG_FILE: logFile },
+      env: { ...process.env, MIRROR_PORT: String(logPort), MIRROR_TOKEN_FILE: tokFile, MIRROR_LOG_FILE: logFile },
       stdio: ["ignore", "pipe", "pipe"],
     });
     await new Promise((r) => setTimeout(r, 1000));
@@ -837,6 +1013,30 @@ async function main() {
     assert(fs.existsSync(logFile) && fs.statSync(logFile).size < 1024 * 1024,
       "new log file is created small after rotation");
     assert(fs.readFileSync(logFile, "utf8").includes("[bridge]"), "bridge writes its log to MIRROR_LOG_FILE");
+
+    // Registration lifecycle logging: the events that answer "why did this
+    // session (dis)appear from the list?" — first register, the SILENT
+    // unchanged keep-alive re-POST, a shared flip via PATCH, and DELETE.
+    {
+      const reg = async (shared) => httpJson(logPort, "POST", "/sessions",
+        { id: "pi:%900", name: "logtest", tmuxTarget: "%900", cwd: "/tmp", shared });
+      const lineCount = () => fs.readFileSync(logFile, "utf8").trim().split("\n").length;
+      assert((await reg(false)).status === 200, "test registration accepted");
+      const afterReg = lineCount();
+      assert(fs.readFileSync(logFile, "utf8").includes("register pi:%900: shared=false"), "first registration is logged with its shared flag");
+      // keep-alive shape: re-POST, no change -> NO new line (otherwise every
+      // session would add a line a minute and rotate the 1 MB log uselessly)
+      assert((await reg(false)).status === 200);
+      assert(lineCount() === afterReg, "unchanged re-POST (keep-alive) logs nothing");
+      // the re-POST's shared:false must NOT flip the bridge-side flag...
+      assert((await httpJson(logPort, "PATCH", "/sessions/pi:%900", { shared: true })).status === 200);
+      assert(fs.readFileSync(logFile, "utf8").includes("PATCH pi:%900: shared false→true"), "shared flip is logged with the source marker");
+      assert((await httpJson(logPort, "POST", "/sessions", { id: "pi:%900", name: "logtest", tmuxTarget: "%900", cwd: "/tmp", shared: false })).status === 200);
+      const flip = await httpJson(logPort, "GET", "/sessions/pi:%900");
+      assert(flip.json.shared === true, "keep-alive re-POST does not unshare a shared session");
+      assert((await httpJson(logPort, "DELETE", "/sessions/pi:%900")).status === 200);
+      assert(fs.readFileSync(logFile, "utf8").includes("DELETE pi:%900"), "DELETE is logged");
+    }
     logBridge.kill("SIGTERM");
     await new Promise((r) => logBridge.on("exit", () => r()));
     fs.rmSync(logDir, { recursive: true, force: true });

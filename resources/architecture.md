@@ -1,6 +1,6 @@
 # Architecture — pi tmux mirror
 
-Date: 2026-11-21 (M1)
+Date: 2026-11-21 (M1) — corrected 2026-12-05 (scrollback, state dirs, module split, no-op `/mirror-install`; see commit log).
 
 ## Top level
 
@@ -49,7 +49,7 @@ Map<id, { id, tmuxTarget, tmuxSocket, cwd, sessionFile, pid, shared, createdAt }
 - `tmuxTarget`: `session` or `session:window.pane` (tmux target syntax).
 - `tmuxSocket`: full socket **path** (from `$TMUX` in the pane, e.g. `/tmp/tmux-1000/default`) → bridge uses `tmux -S <path>`. `null` = default socket. Must be an absolute path on POST (a relative path would be resolved against the bridge CWD, letting a local process point the bridge at an unintended tmux server).
 - First registration is opt-in: `shared` only if explicitly `true` (omitting it used to default to shared, auto-publishing any local registration). Re-POST preserves the existing flag.
-- Lost on bridge restart; the pi extension re-registers on `session_start` (covers bridge-restart, pi-restart, resume, fork).
+- **Startup seed (bridge-restart recovery)**: the registry is in-memory, so the bridge seeds it at boot from the live tmux server (`seedFromTmux`, `MIRROR_TMUX_SOCKET` env): every tmux session named `pi-phone-*` was spawned by `/mirror-phone`, i.e. is a shared phone mirror — each pane is re-registered `shared:true` with `tmuxTarget`/`cwd`/`pid` from tmux itself. Without the seed a restarted bridge would sit empty until the keep-alive re-POST (up to 60 s) — and a first registration after registry loss takes `shared` from the body (keep-alive sends `false`), so a previously shared session would silently become unshared. `sessionFile` is merged from the pane's next keep-alive. The liveness sweep still drops seeded entries whose pane died in the meantime.
 - `shared` gates visibility in `GET /sessions` and the web switcher. The extension registers `shared:false` (explicit opt-in via `/mirror start`).
 - **Liveness sweep** (30 s): `has-session` every registered target; dead entries are dropped. This is what cleans up hard-killed panes (where pi's `session_shutdown` never fires) without a WS client probing.
 
@@ -60,7 +60,7 @@ Map<id, { id, tmuxTarget, tmuxSocket, cwd, sessionFile, pid, shared, createdAt }
 - **Composer input field** (fixed above the toolbar) is the ONLY writing input: xterm runs with `disableStdin`, so tapping the terminal never opens a keyboard — but selection/copy from the terminal still works. Enter sends, Shift/Cmd/Ctrl+Enter inserts a newline in the field; field auto-grows (≤120 px).
 - Multi-line send contract (line-by-line): each line sent as raw bytes, `altenter` key objects BETWEEN lines (pi inserts a newline in its input without submitting); no trailing newline. After the last line one `enter` key object is sent — Send/Enter in the field = frictionless submit (text lands in pi's input AND is submitted).
 - Toolbar buttons send binary key objects `{"type":"key","key":"..."}`. Toolbar buttons (Esc, Enter, ↑, ↓): `esc|enter|up|down`; cc/altenter/tab/left/right are protocol-only now (no buttons).
-- Scrollback 10000 in xterm.
+- Scrollback: the xterm buffer is sized to the SAME `historyLimit` the bridge uses (one config key, three places: tmux `history-limit`, the bridge's on-connect scrollback frame, the xterm scrollback) — default 20000, `mirror.json` → `MIRROR_HISTORY_LIMIT`.
 
 ## Extension (`pi-tmux-mirror/index.ts`)
 
@@ -76,7 +76,7 @@ Single plain-TS file (package entry), loaded by pi's jiti (no build step). Verif
 - `/mirror-start` / `/mirror-stop` — **ensure bridge** (see below) + `POST /sessions` upsert `shared:true|false` (upsert also re-registers after bridge restarts). Require tmux.
 - `/mirror-name <text>` — `PATCH /sessions/:id {name}` (renames the session in the phone's list).
 - `/mirror-password` — `ctx.ui.editor()` overlay (pi built-in editor; **deviation from plan**: not the system editor). Prefills current secret, submit writes `~/.pi/mirror/token` (0600), empty/unchanged submit → no write + "unchanged" notify. Bridge picks it up live (reads file per request).
-- `/mirror-install [path]` — copies `bridge/` (server.mjs, web/, node_modules/) to `~/.pi/mirror/bridge/` (one-time; any path works).
+- `/mirror-install` — no-op: the bridge ships inside the extension dir and `findBridgeDir` uses it directly; the command only notifies that no install step exists (runtime state lives in the extension dir's `.runtime/`).
 - `/mirror-tmux` — non-tmux → confirm → hand over to `tmux [-S <pane socket>] new-session -d -s pi-<pid> -x 200 -y 50 "pi --session <file>"`; the handover waits (≤25 s) for the pane's own `session_start` registration (id `pi-%<pane>`, shared) before this pi exits (`ctx.waitForIdle()` → `ctx.shutdown()`). Ephemeral session (no file) → refuse. Confirm declined → this pi keeps running, nothing spawned. `MIRROR_TMUX` / `/nix/store` tmux resolution applies (same as every other tmux call).
 - `/mirror-phone [WxH]` — `tmux [-S <pane socket>] new-session -d -s pi-phone-<pid>-<ms> -x W -y H "pi --fork <session file>"` (the conversation of the pi that ran the command; **fork, not resume** — this pi stays alive, and two live pi processes must not append to one session file; no file → fresh `pi`), then waits (≤60 s) for the pane's own registration and shares it (default 50x100).
 - `/mirror-phone-stop` — kills only the `pi-phone-<pid>-*` sessions this pi spawned (matched by this process's pid — never other pi processes' mirrors, and never pi's own session).
@@ -98,22 +98,29 @@ Client → server:
 ```
 pi-tmux-mirror/
 ├── package.json               manifest: {"pi":{"extensions":["./index.ts"]}}
-├── index.ts                   pi extension (M3/M4)
-└── bridge/
-    ├── server.mjs             single-file HTTP+WS server (deps: ws only)
-    ├── web/index.html         mobile UI (xterm.js/css vendored in web/ — no CDN)
+├── index.ts                   pi extension (commands, registration keep-alive, bridge spawn)
+└── bridge/                    Node bridge (deps: ws only)
+    ├── server.mjs             HTTP router + WS lifecycle (auth, rate-limit, CSP, TLS)
+    ├── registry.mjs           in-memory session Map, per-session 150 ms capture loop, liveness sweep
+    ├── auth.mjs               shared-password file, per-IP rate limit, token check
+    ├── tmux.mjs               tmux binary resolution + THE ONE tmux wrapper (bridge AND extension)
+    ├── screen.mjs             ANSI normalization + line diff (frame kind contract)
+    ├── log.mjs                log file, size-based rotation
+    ├── config.mjs             optional mirror.json (historyLimit, logging)
+    ├── commands.mjs           slash-command list for the web composer (manifest, templates, built-ins)
+    ├── web/                   mobile PWA (xterm.js/css + Nerd Font woff2 vendored — no CDN)
     └── (integration test: test/bridge.test.mjs in the workspace root — dev-only, not part of the package)
 ```
 
 ## Bridge lifecycle (owned by the extension)
 
-The extension starts the bridge on pi session start (and `/mirror-start` re-triggers) if `/healthz` doesn't answer — the user never runs the bridge manually:
+The extension starts the bridge from any `/mirror*` command (each first does `ensureBridge`) if `/healthz` doesn't answer — the user never runs the bridge manually. (`session_start` only registers/keep-alive; it does **not** spawn a missing bridge, so a killed bridge stays down until the next `/mirror*` command in any pane.)
 
-- Spawn: `process.execPath` (the node running pi — no PATH guessing) + `<pi cwd>/bridge/server.mjs`, `detached` + `unref` (survives pane death), all output appended to `~/.pi/mirror/bridge.log`, pid in `~/.pi/mirror/bridge.pid`.
+- Spawn: `process.execPath` (the node running pi — no PATH guessing) + `<ext>/bridge/server.mjs`, `detached` + `unref` (survives pane death), all output appended to `<ext>/.runtime/bridge.log`, pid in `<ext>/.runtime/bridge.pid`. `MIRROR_STATE_DIR=<ext>/.runtime` is exported unconditionally (logging-off only disables the log file; the dir also carries the command manifest — see `commands.mjs`). `MIRROR_TMUX_SOCKET` = the pane's `$TMUX` socket (or `"default"` outside tmux) → the startup registry seed (see Registry).
 - Wait up to 5 s for `/healthz`. Failure (e.g. `Cannot find package 'ws'`, server.mjs missing) → node's own error text is **already in `bridge.log`** (fd routing), plus a `[mirror]` marker line; the command notifies the user with the log path.
-- Bridge dir resolution (first match): `<pi cwd>/bridge/` → `bridge/` next to the extension file → `~/.pi/mirror/bridge/` (installed copy via `/mirror-install [path]`, includes node_modules). So the extension is usable from any cwd after a one-time install.
+- Bridge dir resolution (first match): `<pi cwd>/bridge/` → `bridge/` next to the extension file. No install step: the bridge ships with the extension; runtime state (log, pid, command manifest) lives in the extension dir's `.runtime/`.
 - The bridge is never killed by the extension (keeps running after the last pi exits; LAN listener behind the shared password is by design).
-- Token file, log, pid all under `~/.pi/mirror/`.
+- Token file in `~/.pi/mirror/`; log, pid, command manifest in `<ext>/.runtime/`.
 
 ## REST surface
 
@@ -123,8 +130,33 @@ The extension starts the bridge on pi session start (and `/mirror-start` re-trig
 - `POST /sessions/:id/close` — token-authenticated or loopback; kills only the registered pane (phone ✕ button).
 - `GET /sessions/:id` — loopback, per-registration lookup (extension status; 404 if unknown).
 - `POST /sessions` / `PATCH /sessions/:id` / `DELETE /sessions/:id` — loopback only (extension).
-- `POST /sessions/:id/close` — token or loopback; kills the registered **pane** (`kill-pane`), not the session (a session can host unshared panes).
+- `GET /api/commands?token=` — slash-command list for the web composer's autocomplete (extension manifest from `<ext>/.runtime/commands.json` + prompt templates + built-ins; TTL-cached).
 - `WS /stream?token=&session=` — screen stream + input.
+
+## Logging (`bridge.log`)
+
+One file, owned by the bridge: `<ext>/.runtime/bridge.log` (override: `MIRROR_LOG_FILE`; no extension dir when standalone: `~/.pi/mirror/bridge.log`). `MIRROR_LOGGING=0` (extension config `"logging": false`) disables the file entirely. Rotation at 1 MB → `bridge.log.1` (single generation).
+
+- Every line: **UTC ISO timestamp** (`2026-12-06T16:39:37.403Z`) + the message. The log is the only timeline of registry events — "why did this session (dis)appear from the list?" is answered from it alone.
+- What lands in it (event-level; the 150 ms capture loop never logs):
+  - **Boot**: listening/LAN URL, serving dir, token file, one `config:` line (historyLimit, stateDir, effective seed socket — `disabled (MIRROR_TMUX_SOCKET unset)` answers "is seeding even on?").
+  - **Seed**: `seed:` line per cause — no tmux server on the socket / server has no `pi-phone-*` session / session gone mid-seed / `seed: done — N … restored` (0 is NOT logged here, the why-line already says it). Each seeded pane also gets its normal first-registration line.
+  - **Registrations**: first registration always (id, shared, target, socket, name, cwd) — the exact event a "missing/unshared" session starts with. Re-POST (60 s keep-alive) logs **only a target change** (rare: pane handover); `shared` is deliberately not logged there, because the keep-alive always sends `shared:false` while the bridge preserves the flag — logging the diff would be a log of a non-event.
+  - **Shared/name changes**: PATCH handler logs `shared X→Y` and `name "a"→"b"` with the source (`extension` = loopback, `web UI` = token-authenticated).
+  - **Teardown**: DELETE (`/mirror stop` / session shutdown), `/close` (pane killed, with source), liveness-sweep drops (`dropped dead session`).
+  - **Capture failures** (pane alive, capture failing — e.g. tmux binary GC'd): first warning immediately, then throttled to one line per 30 s per session (unthrottled it would rotate the 1 MB log every ~25 s).
+  - **Shutdown**: `shutting down`.
+- Auth: no per-request logging (a hostile LAN client could rotate the log by hammering `/auth` — same reason as the rate limiter).
+
+## Manual extension checks (no pi harness — run before shipping index.ts changes)
+
+The extension runs inside pi; the integration suite cannot drive it. Before touching `pi-tmux-mirror/index.ts`, run (and keep passing):
+
+1. Bridge restart → shared/name survive the 60 s keep-alive re-POST.
+2. `/mirror-name` → the name is still present after the next keep-alive.
+3. `/new` inside the pane → session list keeps ONE entry, correctly shared (deregister guard), not "session ended".
+4. `quit` → the entry disappears (deregister fires).
+5. `/mirror-start` → shared flips on; `/mirror-stop` → off.
 
 ## Skipped (deliberate)
 
@@ -134,5 +166,5 @@ TLS, multi-user, persistent registry, daemon/supervisor, bundler, framework (Exp
 
 - Plain HTTP inside the tunnel assumption (accepted, Q4): a bare untrusted LAN would leak the password.
 - 150 ms polling → up to 150 ms input/output latency; fine for mirror use.
-- `capture-pane -e` captures visible pane content; **scrollback of the pane is not mirrored** (the desktop pane keeps its own scrollback).
+- `capture-pane -e` captures visible pane content; on connect, the client ALSO receives the last `historyLimit` history lines as one plain-text frame (the bridge strips the visible rows by the pane's REAL height — queried on connect, so any pane row count is correct). The desktop pane's tmux `history-limit` is set to the same `historyLimit` (`set -g` on registration), so the phone can see that much history; beyond it, nothing exists to mirror.
 - Two web clients on the same session both type (by design, tmux multi-client).

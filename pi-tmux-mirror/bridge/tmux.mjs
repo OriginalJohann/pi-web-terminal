@@ -18,14 +18,26 @@ function tmuxBase(s) {
   return s.tmuxSocket ? ["-S", s.tmuxSocket] : [];
 }
 
-// Run a tmux command against a session's socket. Resolves with stdout; rejects
-// with the stderr (or the error message) on non-zero exit. Used by the
-// registry (capture, liveness) and by the server (send-keys, kill-pane).
+// Run a tmux command against a session-like object's socket. `s` only needs
+// `tmuxSocket` (full path, or null for the default socket) — tmuxTarget is a
+// tmux argument and goes in `args`, not on `s`. Resolves with stdout;
+// rejects with the stderr (or a hint on a vanished binary) on failure.
+// THE ONE tmux wrapper for both the bridge (registry capture/liveness,
+// server send-keys/kill-pane) and the pi extension (registration,
+// /mirror-phone, /mirror-status) — call sites pass `{ tmuxSocket: socket }`.
 export function tmuxExec(s, args, { timeout = 5000 } = {}) {
+  const bin = findTmuxBin();
   return new Promise((resolve, reject) => {
-    execFile(findTmuxBin(), [...tmuxBase(s), ...args], { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) reject(Object.assign(new Error(stderr?.trim() || err.message), { code: err.code }));
-      else resolve(stdout);
+    execFile(bin, [...tmuxBase(s), ...args], { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) {
+        // ENOENT only means the BINARY is gone (NixOS GC, shell restart) —
+        // every other failure exits with stderr, so this is the one case
+        // where the user can fix it with MIRROR_TMUX.
+        const msg = err.code === "ENOENT"
+          ? `tmux not found (tried ${bin} on PATH; set MIRROR_TMUX to the tmux binary, e.g. from a nix-shell)`
+          : (stderr?.trim() || err.message);
+        reject(Object.assign(new Error(msg), { code: err.code }));
+      } else resolve(stdout);
     });
   });
 }

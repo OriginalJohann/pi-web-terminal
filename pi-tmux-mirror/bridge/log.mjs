@@ -57,16 +57,21 @@ const _originalLog = console.log.bind(console);
 const _originalError = console.error.bind(console);
 const _originalWarn = console.warn.bind(console);
 function logLine(kind, msg) {
+  // UTC ISO timestamp on every line (ms precision): the log is the only
+  // timeline of what the bridge did (registrations, seed, drops, auth), so
+  // events can be placed relative to each other and to the extension's own
+  // /mirror* actions. Multi-line messages get the timestamp on the first
+  // line only — keep log messages single-line.
+  const line = `${new Date().toISOString()} ${msg}`;
   if (logStream) {
     rotateLog();
-    // No prefix: every message already carries its own "[bridge]" prefix.
-    logStream.write(`${msg}\n`);
+    logStream.write(`${line}\n`);
   } else if (kind === "error") {
-    _originalError(msg);
+    _originalError(line);
   } else if (kind === "warn") {
-    _originalWarn(msg);
+    _originalWarn(line);
   } else {
-    _originalLog(msg);
+    _originalLog(line);
   }
 }
 openLogStream();
