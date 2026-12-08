@@ -11,15 +11,14 @@ pi-web-terminal/
 ├── plans/                        # one file per task, timestamped snake_case (AGENTS rule)
 ├── resources/
 │   └── architecture.md           # architecture & protocol notes
-├── shells/
-│   └── tmux_mirror_shell.nix     # nix-shell: tmux + nodejs_latest (test env)
+├── scratchpad/                   # temporary working files (git-ignored; deleted after confirmed commits)
 ├── test/
 │   └── bridge.test.mjs           # integration test (run via `cd pi-tmux-mirror/bridge && npm test`); dev-only — kept OUTSIDE pi-tmux-mirror/ so rollout copies (cp -r package, /mirror-install) never ship it
 ├── .pi/remote-pi/config.json     # pi remote config (tracked, machine-local artifact)
 └── pi-tmux-mirror/               # THE extension package (pi package layout, cf. pi-blackhole)
     ├── package.json              # name: pi-tmux-mirror, "pi": {"extensions": ["./index.ts"]}
     ├── mirror.json               # OPTIONAL user config (defaults if absent): {"historyLimit": 20000, "logging": true} — see Conventions
-    ├── index.ts                  # pi extension: registration, /mirror-*, auto-starts bridge (pipes child stdout/stderr into bridge.log as a boot-error safety net)
+    ├── index.ts                  # pi extension: registration, /mirror-*, auto-starts bridge (see Conventions: boot-error safety net)
     └── bridge/                   # Node HTTP+WS bridge, small module split (dep: ws only)
         ├── package.json          # node >=26; "test" script runs ../../test/bridge.test.mjs
         ├── nerdfont.woff2 / nerdfont-bold.woff2   # bundled Nerd Font (pi TUI glyphs, no system fonts)
