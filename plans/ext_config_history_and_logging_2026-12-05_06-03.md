@@ -1,3 +1,8 @@
+---
+type: plan
+updated: 2026-12-05
+---
+
 # Plan: extension config file (historyLimit + logging)
 
 Date: 2026-12-05. Task: config file in the extension's install dir controls

@@ -1,3 +1,8 @@
+---
+type: plan
+updated: 2026-11-26
+---
+
 # Implement ponytail-audit fixes (round 2) — 2026-11-23_10-58
 
 Source: `/ponytail-audit` report of 2026-11-23 (same conversation). Fix ALL recommended

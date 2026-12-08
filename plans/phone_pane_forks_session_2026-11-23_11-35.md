@@ -1,3 +1,8 @@
+---
+type: plan
+updated: 2026-11-26
+---
+
 # Plan: phone pane opens the conversation of the pi that spawned it
 
 User request: "If I open a tmux-session from inside a pi-session (mirror-tmux or

@@ -1,3 +1,8 @@
+---
+type: plan
+updated: 2026-11-27
+---
+
 # Plan: fix audit findings (share flag, PATCH test, phone-stop scope, stale docs)
 
 Date: 2026-11-26 11:00

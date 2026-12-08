@@ -1,11 +1,21 @@
+---
+type: note
+updated: 2026-12-07
+---
+
 # Architecture — pi tmux mirror
 
 Date: 2026-11-21 (M1) — corrected 2026-12-05 (scrollback, state dirs, module split, no-op `/mirror-install`; see commit log).
 
 ## Top level
 
-```
-pi (tmux pane)  ←──tmux capture-pane polling──  bridge (node, HTTP+WS)  ←──WS + token──  browser (xterm.js)
+```mermaid
+flowchart LR
+  pane["pi (tmux pane)"]
+  bridge["bridge (node, HTTP+WS)"]
+  browser["browser (xterm.js)"]
+  browser -- "WS + token" --> bridge
+  bridge -- "tmux capture-pane polling" --> pane
 ```
 
 Three parts, one machine, LAN only (reached through WireGuard/FritzBox tunnel; plain HTTP is intentional, no TLS).

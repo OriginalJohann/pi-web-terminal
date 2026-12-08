@@ -1,3 +1,8 @@
+---
+type: plan
+updated: 2026-12-05
+---
+
 # Modernize phase 2 — phone workflow, slash commands, UI polish
 
 Date: 2026-11-27 14:07

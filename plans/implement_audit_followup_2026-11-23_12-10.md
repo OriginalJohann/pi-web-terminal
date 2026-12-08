@@ -1,3 +1,8 @@
+---
+type: plan
+updated: 2026-11-26
+---
+
 # Plan: audit follow-up — harden WS payload cap, pin frame-discriminator, docs + mode
 
 Source: whole-repo audit 2026-11-23 (the one just before this). Findings 1–6 as numbered

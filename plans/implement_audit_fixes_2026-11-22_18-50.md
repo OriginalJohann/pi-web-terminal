@@ -1,3 +1,8 @@
+---
+type: plan
+updated: 2026-11-26
+---
+
 # Plan: implement all audit fixes
 
 Date: 2026-11-22 18:50 — Status: **done** (all findings implemented; see git log)

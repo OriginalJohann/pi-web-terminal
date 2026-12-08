@@ -1,3 +1,8 @@
+---
+type: plan
+updated: 2026-12-07
+---
+
 # Implement ponytail-audit fixes (2026-12-05)
 
 Source: repo-wide ponytail-audit of this session (2026-12-05). All findings below

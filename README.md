@@ -1,4 +1,12 @@
+---
+type: note
+updated: 2026-12-05
+tags: [tmux, web, typescript, agent]
+---
+
 # pi-web-terminal — mirror your pi sessions to your phone
+
+Part of the **flosDevBox** hub repo: [github.com/OriginalJohann/flosDevBox](https://github.com/OriginalJohann/flosDevBox)
 
 Run [pi](https://pi.dev) (the terminal coding agent) inside a tmux pane and watch / steer it
 from your phone over the LAN. One shared password, no cloud, no daemon. Plain HTTP

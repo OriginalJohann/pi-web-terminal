@@ -1,3 +1,8 @@
+---
+type: plan
+updated: 2026-11-27
+---
+
 # Plan: In-composer slash-command autocomplete (option B)
 
 Status: **done** (implemented per the subtasks below; test suite green).

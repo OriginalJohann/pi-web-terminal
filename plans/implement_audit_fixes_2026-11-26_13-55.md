@@ -1,3 +1,8 @@
+---
+type: plan
+updated: 2026-11-27
+---
+
 # Implement ponytail-audit fixes (2026-11-26, 2nd audit)
 
 **STATUS: ALL DONE (2026-11-26 ~14:30). `npm test` green (full suite, exit 0); F2 live smoke green.**
