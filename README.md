@@ -31,7 +31,6 @@ pi (in a tmux pane)  ←── capture-pane polling ──  bridge (node, HTTP+W
 | `pi-tmux-mirror/bridge/server.mjs` | The bridge entry point (Node, ESM, dep: `ws` only): the HTTP router + `/stream` WebSocket wiring + lifecycle. The session registry + capture loop live in `registry.mjs`, auth/rate-limiting in `auth.mjs`, the `bridge.log` ownership in `log.mjs`, and tmux execution in `tmux.mjs`. It polls `tmux capture-pane` @150 ms (per session), diffs the screen line-by-line, sends changed lines over a WebSocket; input via `tmux send-keys`. Serves the web UI and a small loopback REST API. |
 | `pi-tmux-mirror/bridge/web/index.html` | The phone UI: login screen, session switcher, read-only xterm.js (vendored locally — no CDN), the composer as the **only** writing input, small Esc/Enter/↑/↓ toolbar. No build step. |
 | `pi-tmux-mirror/bridge/node_modules/` | The only dependency: `ws`. |
-| `shells/tmux_mirror_shell.nix` | Nix shell with `tmux` + `nodejs_latest` for developing/testing the bridge. |
 
 State lives in `~/.pi/mirror/`:
 
@@ -78,9 +77,10 @@ State lives in `~/.pi/mirror/`:
 
 ## Setup — Nix systems
 
-1. **Get a shell with tmux** (and node, if pi isn't already installed):
+1. **Get a shell with tmux** (and node, if pi isn't already installed) — the shared
+   shells live in the Home Repo, workspaces keep no own copies:
    ```bash
-   nix-shell shells/tmux_mirror_shell.nix
+   cd /Data/ai/flosDevBox && nix-shell pi_shell.nix
    ```
    Or install tmux permanently (e.g. into your NixOS configuration / a nix profile) if you
    don't want the shell every time.
