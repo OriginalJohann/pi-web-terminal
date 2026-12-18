@@ -7,7 +7,8 @@ pi-web-terminal/
 ├── AGENTS.md                     # agent workflow rules (read before any task)
 ├── INSTRUCTIONS.md               # product requirements (user-authored)
 ├── STRUCTURE.md                  # this file
-├── README.md                     # project overview + setup (Nix & non-Nix)
+├── README.md                     # project overview (setup/commands/testing → HANDBOOK.html)
+├── HANDBOOK.html                 # User Handbook (setup, commands, testing)
 ├── plans/                        # one file per task, timestamped snake_case (AGENTS rule)
 ├── resources/
 │   └── architecture.md           # architecture & protocol notes
