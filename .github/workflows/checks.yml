@@ -1,0 +1,40 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [master, home-repo-pi-web-terminal]
+
+permissions:
+  contents: read
+
+# One documented gate (STRUCTURE.md Conventions): `npm run check` =
+# typecheck && lint && test — this job runs exactly it, nothing else.
+# The suite needs tmux (isolated-socket integration) and a browser
+# (web-ui tests in browser mode); playwright is resolved at runtime per
+# the test's own contract, never a package dependency.
+jobs:
+  checks:
+    name: Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          package-manager-cache: false
+
+      - run: npm ci
+
+      - name: Suite deps: tmux + chromium
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tmux
+          npm i --no-save playwright
+          npx playwright install --with-deps chromium
+
+      - run: npm run check
+
+      # the files boundary ships exactly the documented tree
+      - run: npm pack --dry-run

@@ -19,7 +19,8 @@
 //
 // .mts so it is unambiguously ESM under the gate's NodeNext resolution; runs
 // directly under Node (type-stripping) — no build step. Lives in the
-// repo-root test/ dir (outside the package files boundary), so rollout copies never
+// repo-root test/ dir (outside the package's `files` boundary), so npm pack /
+// pi install never ship it.
 // ship it.
 
 // The installed pi's extension types (one contract, two consumers). A bare

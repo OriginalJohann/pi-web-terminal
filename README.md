@@ -1,6 +1,6 @@
 ---
 type: note
-updated: 2026-12-05
+updated: 2026-12-28
 tags: [tmux, web, typescript, agent]
 ---
 
@@ -32,13 +32,27 @@ pi (in a tmux pane)  ←── capture-pane polling ──  bridge (node, HTTP+W
 | `bridge/web/index.html` | The phone UI: login screen, session switcher, read-only xterm.js (vendored locally — no CDN), the composer as the **only** writing input, small Esc/Enter/↑/↓ toolbar. No build step. |
 | `node_modules/` | The only runtime dependency: `ws` (declared in the package root `package.json`; `npm ci`/`npm install` at the package root). A git install runs `npm install --omit=dev` at the clone root automatically. |
 
-State lives in `~/.pi/mirror/`:
+State lives in the USER-STATE dir `~/.pi/mirror/` (survives a reinstall —
+next to each other: the secret AND the user config, outside the install dir)
+and, for the extension-spawned bridge, the install dir's `.runtime/`:
+
+`~/.pi/mirror/`:
 
 | File | Meaning |
 | --- | --- |
 | `token` | **The** shared login password (0600). The bridge reads it live — overwriting the file changes the password, no restart. Missing → bridge generates one; empty → auth disabled (warning logged). |
+| `mirror.json` | **The** user config (keys in the Handbook). Created on first load — migrated from a package-root `mirror.json` if you had one there, otherwise seeded with the explicit defaults; edit it here. |
+
+`<install dir>/.runtime/` (the dir holding `index.ts`):
+
+| File | Meaning |
+| --- | --- |
 | `bridge.log` | Bridge log. The bridge writes it itself and rotates at 1 MB (`bridge.log` → `bridge.log.1`), so it can't grow unbounded. The extension also appends the child's stdout/stderr, so boot errors that happen before the bridge's log stream is set up (e.g. missing package) are visible here. Also carries `[mirror]` failure markers. If the bridge can't start, the error is here. |
 | `bridge.pid` | Pid of the bridge started by the extension. |
+| `commands.json` | The registered-commands manifest the bridge serves at `GET /api/commands` (the phone's slash-autocomplete list source). |
+
+(A standalone bridge — `node bridge/server.mjs` without the extension —
+writes its log to `~/.pi/mirror/bridge.log` instead.)
 
 ## How it works (short)
 

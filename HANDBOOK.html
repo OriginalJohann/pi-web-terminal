@@ -349,7 +349,9 @@ pi</code></pre></li>
           <code>/mirror-stop</code> when you're done.</li>
     </ol>
     <p>The bridge keeps running after pi exits (it's a detached process). Stop it manually
-       if you want: <code>kill $(cat ~/.pi/mirror/bridge.pid)</code>.</p>
+       if you want: <code>kill $(cat &lt;install-dir&gt;/.runtime/bridge.pid)</code>
+       (a standalone <code>node bridge/server.mjs</code> you started yourself: just leave its
+       terminal, it writes no pid file).</p>
     <p>Override the port with <code>MIRROR_PORT=&lt;port&gt;</code> in the environment of the
        pi that starts it.</p>
 
@@ -393,11 +395,15 @@ pi</code></pre></li>
 <pre><code>npm install        # at the repo root (= package root); installs: ws</code></pre></li>
       <li><strong>Install the extension</strong> (same as Nix, step 3):
           <code>pi install /path/to/pi-web-terminal</code> (or the <code>git:</code> reference).
-          The bridge lives inside the package (<code>bridge/</code>, incl.
-          <code>node_modules/</code>) at the package root, so the install is complete — no
+          The bridge lives inside the package (<code>bridge/</code>, shipped by the
+          <code>files</code> boundary next to <code>index.ts</code>), and the one runtime
+          dependency (<code>ws</code>) is declared at the package root: a git install runs
+          <code>npm install --omit=dev</code> there automatically, a local-path install
+          uses this working copy in place — so the install is complete: no
           further step needed.</li>
       <li><strong>tmux → pi → <code>/mirror-start</code></strong> — identical to Nix steps
-          4–5 above. <code>~/.pi/mirror/</code> (password, log, pid) is created on first use.</li>
+          4–5 above. <code>~/.pi/mirror/</code> (password, config) is created on first
+          use; <code>&lt;install dir&gt;/.runtime/</code> (log, pid) next to the package.</li>
     </ol>
     <blockquote>If the phone can't reach the bridge: firewall on the LAN interface must
        allow TCP/30840 (or your chosen <code>MIRROR_PORT</code>); on Linux
@@ -409,9 +415,9 @@ pi</code></pre></li>
           <code>tmux -L mirror-test new -s demo 'bash'</code>, drive the bridge with
           <code>node bridge/server.mjs</code> in a foreground shell, or let
           <code>/mirror-start</code> do it.</li>
-      <li>The bridge is a plain <code>node bridge/server.mjs</code> — logs to
-          <code>~/.pi/mirror/bridge.log</code> (or the terminal when spawned by the
-          extension). Config: <code>mirror.json</code> in the user-state dir
+      <li>The bridge is a plain <code>node bridge/server.mjs</code> — standalone it
+          logs to <code>~/.pi/mirror/bridge.log</code>; spawned by the extension,
+          log/pid/manifest live in <code>&lt;install dir&gt;/.runtime/</code>. Config: <code>mirror.json</code> in the user-state dir
           <code>~/.pi/mirror/</code> — next to the shared secret, so a reinstall can
           never wipe config or the password. It appears on first load (migrated
           from a package-root <code>mirror.json</code> if you had one there, otherwise
@@ -428,12 +434,14 @@ pi</code></pre></li>
           bridge-restart survival, rename survival, <code>/new</code> single-entry,
           <code>quit</code> deregistration, <code>/mirror-start</code>/<code>/mirror-stop</code>
           share toggle. <strong>No manual checks are required before shipping extension
-          changes — the suite is the recorded check.</strong> The tests live in the
-          repo-root <code>test/</code> dir, <strong>outside</strong> the package's <code>files</code>
-          boundary (<code>index.ts</code>, <code>lib/</code>, <code>bridge/</code>,
-          <code>mirror.json</code>) — a dev artifact, never shipped by <code>npm pack</code> /
-          <code>pi install</code>.</li>
-      <li>Spec-driven development: specs live in the home repo&apos;s <code>.scratch/</code> lane; domain language in <code>GLOSSARY.md</code>; decisions in <code>docs/adr/</code>. Plan/history: <code>plans/</code>.</li>
+          changes — the suite is the recorded check.</strong> Enforced in CI:
+          <code>.github/workflows/checks.yml</code> runs exactly this command on every
+          push/PR (+ <code>npm pack --dry-run</code> — the files-boundary proof). The tests
+          live in the repo-root <code>test/</code> dir, <strong>outside</strong> the
+          package's <code>files</code> boundary (<code>index.ts</code>, <code>lib/</code>,
+          <code>bridge/</code>, <code>mirror.json</code>) — a dev artifact, never shipped by
+          <code>npm pack</code> / <code>pi install</code>.</li>
+      <li>Spec-driven development: specs live in this repo&apos;s git-ignored <code>.scratch/</code> lane; domain language in <code>GLOSSARY.md</code>; decisions in <code>docs/adr/</code>. Plan/history: <code>plans/</code>.</li>
     </ul>
   </section>
 

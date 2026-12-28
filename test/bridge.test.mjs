@@ -2,9 +2,9 @@
 // Dev-only: lives in the repo-root test/ dir, OUTSIDE the package's `files`
 // boundary (index.ts, lib/, bridge/, mirror.json), so npm pack / pi install
 // never ship it.
-// Run: npm test   (requires tmux on PATH and a token
-// in ~/.pi/mirror/token for the WS parts — the bridge reads the SAME file, so
-// the user's real password authenticates the test bridge.)
+// Run: npm test   (requires tmux on PATH; the WS parts use a THROWAWAY token
+// via MIRROR_TOKEN_FILE — the user's real ~/.pi/mirror/token is never read,
+// so fresh machines and CI run it for real, not skipped).
 // Exit: 0 = pass, 1 = fail, 2 = environment (no tmux).
 
 import { spawn, execFile } from "node:child_process";

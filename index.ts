@@ -785,7 +785,8 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
-  // Load-time: project the registered commands into ~/.pi/mirror/commands.json
-  // for the bridge's GET /api/commands (see writeManifest above).
+  // Load-time: project the registered commands into the install dir's
+  // .runtime/commands.json (BRIDGE_STATE_DIR) for the bridge's GET /api/commands
+  // (see writeManifest above).
   writeManifest(registered);
 }

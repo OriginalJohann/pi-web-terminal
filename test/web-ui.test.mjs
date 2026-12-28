@@ -38,7 +38,7 @@
 // registered shared against the same test bridge instance.
 //
 // Dev-only: lives in the repo-root test/ dir (outside the package files boundary),
-// so rollout copies never ship it. Run: npm test.
+// so npm pack / pi install never ship it. Run: npm test.
 // Exit: 0 = pass, 1 = fail, 2 = environment (no tmux).
 
 import { spawn, execFile } from "node:child_process";
