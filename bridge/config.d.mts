@@ -5,7 +5,12 @@ export const CONFIG_FILENAME: "mirror.json";
 
 export const DEFAULT_CONFIG: { historyLimit: number; logging: boolean };
 
-/** Validate the user config; absent/malformed values fall back to defaults. */
+/**
+ * Validate the user config; absent/malformed values fall back to defaults.
+ * The authoritative file lives in the user-state dir (next to the shared
+ * secret); on the first load where it is absent, an old-location (package
+ * root) config file is migrated once, or the built-in defaults seed it.
+ */
 export function loadConfig(
   callerDir: string,
   opts?: { log?: (msg: string) => void },
@@ -13,3 +18,9 @@ export function loadConfig(
 
 /** Resolve the extension ROOT dir from a dir inside the extension. */
 export function resolveExtDir(callerDir: string): string;
+
+/**
+ * The authoritative config file: the user-state dir (next to the shared
+ * secret); MIRROR_CONFIG_FILE overrides (test seam).
+ */
+export function resolveConfigFile(): string;

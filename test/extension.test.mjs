@@ -76,6 +76,9 @@ async function main() {
   const PANE = "%9876";
   process.env.TMUX = `/tmp/does-not-matter-${process.pid},1,::0`;
   process.env.TMUX_PANE = PANE;
+  // The entry LOADS the config at import: throwaway file, never the real
+  // ~/.pi/mirror (and the one-shot migration/seeding never fires here).
+  process.env.MIRROR_CONFIG_FILE = path.join(os.tmpdir(), `exttest-cfg-${process.pid}.json`);
 
   // Import the REAL factory + the fixture (both .ts — Node strips types).
   const { default: factory } = await import("../index.ts");

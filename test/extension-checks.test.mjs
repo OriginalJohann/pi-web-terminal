@@ -179,6 +179,9 @@ async function main() {
   process.env.TMUX = `${socketPath},1,::0`;
   process.env.TMUX_PANE = paneId;
   process.env.MIRROR_KEEPALIVE_MS = "150";
+  // The entry LOADS the config at import: throwaway file, never the real
+  // ~/.pi/mirror (and the one-shot migration/seeding never fires here).
+  process.env.MIRROR_CONFIG_FILE = path.join(os.tmpdir(), `extchecks-cfg-${process.pid}.json`);
 
   const { default: factory } = await import("../index.ts");
   const { createFakePi, makeContext } = await import("./fake-pi.mts");

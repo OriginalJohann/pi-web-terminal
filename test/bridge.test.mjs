@@ -22,9 +22,15 @@ import { matchCommands, buildCompletion } from "../bridge/web/commands.js";
 import { classifyFrame } from "../bridge/web/frames.js";
 import { checkToken, authResetForTest } from "../bridge/auth.mjs";
 import { sendHistoryFrame } from "../bridge/registry.mjs";
-import { loadConfig } from "../bridge/config.mjs";
-import { buildManifest } from "../index.ts";
+import { loadConfig, DEFAULT_CONFIG } from "../bridge/config.mjs";
 import { createRequire } from "node:module";
+// The extension entry LOADS the config at import time: a throwaway config
+// file per run, so the one-shot materialize (migration/seeding) never
+// touches the real ~/.pi/mirror (and a fresh checkout never migrates the
+// repo-root reference into the user home on the first test run).
+process.env.MIRROR_CONFIG_FILE = path.join(os.tmpdir(), `mirror-cfg-test-${process.pid}.json`);
+fs.rmSync(process.env.MIRROR_CONFIG_FILE, { force: true });
+const { buildManifest } = await import("../index.ts");
 // The test file lives outside the package, so a bare "ws" wouldn't resolve from
 // it. Resolve the package's dependency the normal way, rooted at the package:
 const requirePkgRoot = createRequire(new URL("../index.ts", import.meta.url));
@@ -241,29 +247,83 @@ function testFrames() {
 }
 testFrames();
 
-// Extension config (mirror.json in the extension ROOT): defaults when the
-// file is absent, valid values are honored, malformed values are IGNORED
-// (a broken user config must never take the bridge down). The loader never
-// throws; it takes the CALLER dir and resolves the root itself.
+// Extension config (mirror.json in the USER-STATE dir, next to the shared
+// secret — ticket 13): a reinstall can never wipe it. The authoritative file
+// is materialised EXACTLY ONCE on the first load where it is absent: an
+// old-location (package-root) mirror.json is MIGRATED (its bytes copied —
+// the new file's existence is the marker; the old location is IGNORED from
+// then on), or the built-in defaults SEED it, so after install there is a
+// visible file with EXPLICIT defaults to edit. Valid values are honored,
+// malformed values are IGNORED (a broken user config must never take the
+// bridge down). The loader never throws; it takes the CALLER dir and
+// resolves the package root itself.
 function testConfig() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mirror-config-"));
-  // absent file -> defaults (the out-of-the-box state)
-  assert.deepStrictEqual(loadConfig(dir), { historyLimit: 20000, logging: true }, "no file -> defaults");
-  // partial file: present key wins, absent key stays at the default
-  fs.writeFileSync(path.join(dir, "mirror.json"), JSON.stringify({ logging: false }));
-  assert.deepStrictEqual(loadConfig(dir), { historyLimit: 20000, logging: false }, "partial file: logging off, default limit");
-  // valid values
-  fs.writeFileSync(path.join(dir, "mirror.json"), JSON.stringify({ historyLimit: 5000, logging: false }));
-  assert.deepStrictEqual(loadConfig(dir), { historyLimit: 5000, logging: false }, "valid values are honored");
-  // malformed values are ignored, per-key (the good key is still honored)
-  fs.writeFileSync(path.join(dir, "mirror.json"), JSON.stringify({ historyLimit: -3, logging: "yes" }));
-  assert.deepStrictEqual(loadConfig(dir), { historyLimit: 20000, logging: true }, "invalid values fall back per key");
-  // invalid JSON / non-object: the WHOLE file falls back, with a warning
-  fs.writeFileSync(path.join(dir, "mirror.json"), "{ not json");
-  const warns = [];
-  assert.deepStrictEqual(loadConfig(dir, { log: (m) => warns.push(m) }), { historyLimit: 20000, logging: true }, "invalid JSON -> defaults");
-  assert(warns.length === 1, "invalid JSON warns (once) so the user can find it");
-  fs.rmSync(dir, { recursive: true, force: true });
+  // fake extension root (the dir holding index.ts — the package root) and
+  // fake user-state dirs; MIRROR_CONFIG_FILE points at the latter. The
+  // state file lives OUTSIDE the install dirs on purpose — that is exactly
+  // what makes an install-dir wipe survivable.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mirror-config-root-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "mirror-config-state-"));
+  const cfgFile = path.join(stateDir, "mirror.json");
+  const prev = process.env.MIRROR_CONFIG_FILE;
+  process.env.MIRROR_CONFIG_FILE = cfgFile;
+  try {
+    // ---- fresh install (no file anywhere): SEED from the built-in defaults
+    assert.deepStrictEqual(loadConfig(root), { historyLimit: 20000, logging: true }, "fresh install -> defaults");
+    assert(fs.existsSync(cfgFile), "seeded file is a VISIBLE file to edit");
+    assert.strictEqual(fs.statSync(cfgFile).mode & 0o777, 0o600, "seeded file mode 0600 (lives next to the secret)");
+    const seeded = JSON.parse(fs.readFileSync(cfgFile, "utf8"));
+    assert.deepStrictEqual(seeded, DEFAULT_CONFIG, "seeded file carries the EXPLICIT defaults (reference shape)");
+    // ---- upgrading user: an old-location file carries USER values -> MIGRATE
+    // (its own throwaway install dir AND state file — the fresh-install seed
+    // above is a different user's state)
+    const root2 = fs.mkdtempSync(path.join(os.tmpdir(), "mirror-config-migr-"));
+    const stateDir2 = fs.mkdtempSync(path.join(os.tmpdir(), "mirror-config-migr-state-"));
+    const cfgFile2 = path.join(stateDir2, "mirror.json");
+    const oldFile = path.join(root2, "mirror.json");
+    process.env.MIRROR_CONFIG_FILE = cfgFile2;
+    fs.writeFileSync(oldFile, JSON.stringify({ historyLimit: 5000, logging: false }));
+    assert.deepStrictEqual(loadConfig(root2), { historyLimit: 5000, logging: false }, "old-location values are migrated");
+    assert.strictEqual(fs.readFileSync(cfgFile2, "utf8"), fs.readFileSync(oldFile, "utf8"), "migration copies the bytes (values preserved)");
+    // the old location is IGNORED from then on (marker = the new file)
+    fs.writeFileSync(oldFile, JSON.stringify({ historyLimit: 777, logging: true }));
+    assert.deepStrictEqual(loadConfig(root2), { historyLimit: 5000, logging: false }, "after migration the old location has no effect");
+    // reinstall-proof: wipe the WHOLE install dir (package root) — the
+    // user-state file (and its values) survive
+    fs.rmSync(root2, { recursive: true, force: true });
+    fs.mkdirSync(root2, { recursive: true });
+    assert.deepStrictEqual(loadConfig(root2), { historyLimit: 5000, logging: false }, "reinstall (install-dir wipe) leaves config intact");
+    fs.rmSync(root2, { recursive: true, force: true });
+    fs.rmSync(stateDir2, { recursive: true, force: true });
+    process.env.MIRROR_CONFIG_FILE = cfgFile;
+    // ---- a hand-written user config: honored, partial, malformed (unchanged)
+    fs.writeFileSync(cfgFile, JSON.stringify({ logging: false }));
+    assert.deepStrictEqual(loadConfig(root), { historyLimit: 20000, logging: false }, "partial file: logging off, default limit");
+    fs.writeFileSync(cfgFile, JSON.stringify({ historyLimit: 5000, logging: false }));
+    assert.deepStrictEqual(loadConfig(root), { historyLimit: 5000, logging: false }, "valid values are honored");
+    // malformed values are ignored, per-key (the good key is still honored)
+    fs.writeFileSync(cfgFile, JSON.stringify({ historyLimit: -3, logging: "yes" }));
+    assert.deepStrictEqual(loadConfig(root), { historyLimit: 20000, logging: true }, "invalid values fall back per key");
+    // invalid JSON: the WHOLE file falls back, with a warning
+    fs.writeFileSync(cfgFile, "{ not json");
+    const warns = [];
+    assert.deepStrictEqual(loadConfig(root, { log: (m) => warns.push(m) }), { historyLimit: 20000, logging: true }, "invalid JSON -> defaults");
+    assert(warns.length === 1, "invalid JSON warns (once) so the user can find it");
+    // ---- broken materialization never fails the load: the state path
+    // exists as a FILE (so the dir write fails) -> defaults apply, no throw
+    const root3 = fs.mkdtempSync(path.join(os.tmpdir(), "mirror-config-broken-"));
+    const stateDir3 = path.join(root3, "state");
+    fs.writeFileSync(stateDir3, "x");
+    process.env.MIRROR_CONFIG_FILE = path.join(stateDir3, "mirror.json");
+    const warns2 = [];
+    assert.deepStrictEqual(loadConfig(root3, { log: (m) => warns2.push(m) }), { historyLimit: 20000, logging: true }, "unwritable state dir -> defaults, no throw");
+    assert(warns2.length >= 1, "broken materialization logs (visible, not silent)");
+    fs.rmSync(root3, { recursive: true, force: true });
+  } finally {
+    process.env.MIRROR_CONFIG_FILE = prev;
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
 }
 testConfig();
 

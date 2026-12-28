@@ -50,3 +50,10 @@ The local HTTP/WS server that captures panes, keeps the session registry,
 and serves the web UI. Owned by the extension (spawned on demand), never
 killed by it.
 _Avoid_: server (too generic), service
+
+**User-state dir**:
+`~/.pi/mirror/` — the one directory that survives a reinstall: the shared
+secret (token) AND the user config (mirror.json) live here, outside the
+install dir the installer can wipe.
+_Avoid_: state dir (too generic — the bridge's runtime log/pid dir is
+separate)

@@ -46,15 +46,15 @@ const TOKEN_FILE = path.join(MIRROR_DIR, "token");
 const BRIDGE_LOG = path.join(BRIDGE_STATE_DIR, "bridge.log");
 const BRIDGE_PID_FILE = path.join(BRIDGE_STATE_DIR, "bridge.pid");
 
-// Extension config: mirror.json in the package ROOT dir (the dir holding
-// this entry file — the install location; see bridge/config.mjs for keys and
-// defaults). Read once at load: a change takes effect on the
-// next pi start. `historyLimit` = the tmux history-limit the extension
+// Extension config: mirror.json in the USER-STATE dir, next to the shared
+// secret (~/.pi/mirror/ — a reinstall can never wipe config or secret;
+// see bridge/config.mjs for keys, defaults, and the one-time migration of a
+// package-root mirror.json). Read once at load: a change takes effect on
+// the next pi start. `historyLimit` = the tmux history-limit the extension
 // applies to mirrored tmux servers AND the scrollback the web UI can scroll
-// back to; `logging` = whether the bridge writes its log (the extension dir's
-// .runtime/bridge.log) at
-// all (off => no file, no rotation, boot errors visible nowhere — the trade
-// the user opted into; default is on).
+// back to; `logging` = whether the bridge writes its log (the extension
+// dir's .runtime/bridge.log) at all (off => no file, no rotation, boot
+// errors visible nowhere — the trade the user opted into; default is on).
 const MIRROR_CFG = loadConfig(EXT_DIR ?? process.cwd(), { log: (m: string) => console.warn(m) });
 
 function bridgeBase() {

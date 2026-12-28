@@ -411,11 +411,14 @@ pi</code></pre></li>
           <code>/mirror-start</code> do it.</li>
       <li>The bridge is a plain <code>node bridge/server.mjs</code> — logs to
           <code>~/.pi/mirror/bridge.log</code> (or the terminal when spawned by the
-          extension), state in <code>~/.pi/mirror/</code>. Optional config:
-          <code>mirror.json</code> in the package root
-          (<code>mirror.json</code> in the repo, at the install dir when installed) —
-          <code>{"historyLimit": 20000, "logging": true}</code>; absent file/keys fall back
-          to those defaults.</li>
+          extension). Config: <code>mirror.json</code> in the user-state dir
+          <code>~/.pi/mirror/</code> — next to the shared secret, so a reinstall can
+          never wipe config or the password. It appears on first load (migrated
+          from a package-root <code>mirror.json</code> if you had one there, otherwise
+          seeded with the explicit defaults); the package ships its
+          <code>mirror.json</code> as the reference shape only — edit
+          <code>~/.pi/mirror/mirror.json</code>: <code>{"historyLimit": 20000, "logging": true}</code>;
+          absent file/keys fall back to those defaults.</li>
       <li><code>scratchpad/</code> holds throwaway test scripts (not part of the product).</li>
       <li><code>npm run check</code> (at the repo root) — the one documented gate
           (typecheck, then lint, then the test suite): real tmux on an isolated socket,
