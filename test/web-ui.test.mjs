@@ -6,19 +6,34 @@
 //   1. BROWSER (preferred): a real headless Chromium driven through the
 //      page — login (wrong/correct password), localStorage token, session
 //      switcher, live pane (screen frame into the rendered terminal),
-//      size frame applied, stored-token re-login, rejected-token → login.
+//      size frame applied, stored-token re-login, rejected-token → login,
+//      ticket 11 (Web III): slash-command autocomplete — slash token shows
+//      the dropdown of matching commands (name + description + argument
+//      hint), the rows exactly the live bridge /api/commands list filtered
+//      (manifest + seeded template + built-ins, never a fixture),
+//      tap/Tab completion fills the composer (trailing space only for
+//      optional-arg hints), the completed form submits verbatim (byte-exact
+//      pane-side), dropdown closes on send and on outside tap (which keeps
+//      the composer text), inside-composer typing re-opens it.
 //      Playwright is NOT a package dependency: it is resolved at runtime
 //      from (a) MIRROR_WEBUI_PLAYWRIGHT env override, (b) the package's
 //      own node_modules (if installed there), (c) pi's global install
 //      (~/.pi/agent/npm/node_modules — the pi-playwright extension's
 //      location; its browser already lives in ~/.cache/ms-playwright).
+//      A resolvable install whose browser is not executable is
+//      "unavailable" too (launch would fail opaquely) — HTTP mode.
 //   2. HTTP-level (fallback when playwright is unavailable): the SAME
 //      page↔bridge endpoints the page's own scripts call, with the token
 //      the page would use (the /auth token from the throwaway token
 //      file): served login form, wrong password rejected, correct password
 //      → token, stored-token re-login, GET /sessions REST listing, WS
 //      /stream — token accepted, live screen frame, 100-row size frame,
-//      and the marker typed into the tmux pane arrives in a frame.
+//      and the marker typed into the tmux pane arrives in a frame;
+//      ticket 11 (Web III) at HTTP level: the dropdown's list source (the
+//      same seeded manifest + template + built-ins the page would render,
+//      via the page's own /api/commands) and the served page's dropdown
+//      wiring (#cmds element, ./commands.js helpers import, /api/commands
+//      fetch — the DOM behaviour itself is browser-mode only).
 // Both modes drive the same real tmux `cat` pane (phone-shaped 50x100)
 // registered shared against the same test bridge instance.
 //
@@ -53,12 +68,17 @@ function loadPlaywright() {
   for (const t of tries) {
     try {
       const pw = t();
-      if (pw && typeof pw.chromium?.launch === "function") return pw;
+      if (!pw || typeof pw.chromium?.launch !== "function") continue;
+      // resolvable but the browser is not installed (npx playwright install
+      // was never run) is "unavailable" too — launch would fail opaquely
+      const exe = pw.chromium.executablePath();
+      if (!exe || !fs.existsSync(exe)) { tried.push(`browser missing: ${exe}`); continue; }
+      return pw;
     } catch (e) {
       tried.push(e.code || e.message);
     }
   }
-  console.error(`[test] playwright not resolvable (${tried.join("; ")}) — running in HTTP mode`);
+  console.error(`[test] playwright unavailable (${tried.join("; ")}) — running in HTTP mode`);
   return null;
 }
 
@@ -106,6 +126,16 @@ function paneDelta(paneFile, from) { return Buffer.from(fs.readFileSync(paneFile
 function bytesAre(buf, expected, msg) {
   const got = [...buf];
   assert.deepStrictEqual(got, expected, msg + ` (got ${got.join(",")}, want ${expected.join(",")})`);
+}
+// Ticket 11: the expected dropdown rows come from the live bridge list
+// (the test client's own GET /api/commands — the same endpoint the page
+// fetches), filtered with the documented match rule (prefix, case-
+// insensitive, capped at 8 — the behavior web/commands.js:matchCommands
+// implements and test/bridge.test.mjs unit-tests). The expected values are
+// data from the bridge, never a test-side constant.
+function expectedMatchRows(list, query) {
+  const q = query.replace(/^\//, "").toLowerCase();
+  return list.filter((c) => c.name && c.name.toLowerCase().startsWith(q)).slice(0, 8);
 }
 
 function freePort() {
@@ -294,6 +324,170 @@ async function testBrowser({ pw, port, token, tokenFile, id, bin, pane, paneFile
       bytesAre(paneDelta(paneFile, from), want, `toolbar ${key}: pane received the named key then the flushing enter`);
     }
 
+    // ---- ticket 11: slash-command autocomplete dropdown, served from the
+    // bridge's REAL command list. The list source is seeded on disk before
+    // the bridge started (extension manifest in the exact shape
+    // index.ts:writeManifest writes + one pi 1.6.0 prompt template), so
+    // /api/commands answers built-ins + template + manifest. The page
+    // fetches that endpoint once after login; the test client fetches the
+    // same endpoint, and every expected value below (dropdown rows,
+    // completions) derives from that live list — never a test-side constant.
+
+    console.error("[t11] list source");
+    // The endpoint the page itself fetches: the test client GETs the same
+    // /api/commands with the page's token — the seeded manifest command,
+    // the seeded template command, and the bridge's built-ins are all in
+    // the served list (the list is the bridge's, not a page fixture). Every
+    // expected value below derives from this live list.
+    const liveApi = await httpJson(port, "GET", `/api/commands?token=${token}`);
+    assert.strictEqual(liveApi.status, 200, "dropdown source: /api/commands serves the list");
+    const liveList = liveApi.json.commands;
+    assert(Array.isArray(liveList) && liveList.length > 0, "bridge serves a command list");
+    const seededExt = liveList.find((c) => c.name === "webext-opt");
+    assert(seededExt && seededExt.argumentHint === "[target]",
+      "list source: the seeded extension manifest command is served with its argument hint");
+    const seededTpl = liveList.find((c) => c.name === "tplgreet");
+    assert(seededTpl && seededTpl.description === "Seeded template greet" && seededTpl.argumentHint === "[who]",
+      "list source: the seeded prompt template is served with frontmatter metadata");
+    assert(liveList.some((c) => c.name === "model"), "list source: the bridge's built-ins are in the list");
+
+    console.error("[t11] dropdown rows");
+    // slash token -> dropdown of matching commands: the query is a
+    // distinctive 2-char prefix so the assertion is a match, not the whole
+    // list. The expected rows are the live bridge list filtered with the
+    // documented match rule (web/commands.js:matchCommands semantics —
+    // prefix, case-insensitive, capped at 8; unit-tested in
+    // test/bridge.test.mjs), and the rendered rows are asserted against
+    // them row for row: each row shows the command name, its description
+    // and its argument hint.
+    {
+      const tok = "/we";
+      const expected = expectedMatchRows(liveList, tok).map((c) => ({
+        name: c.name, desc: c.description || "", hint: c.argumentHint || null,
+      }));
+      assert(expected.length > 0, "prefix query matches at least one command");
+      assert(expected.every((r) => r.name.startsWith("we")), "the match is a prefix match");
+      await page.fill("#composer", tok);
+      await page.waitForFunction(
+        () => document.getElementById("cmds").classList.contains("hidden") === false,
+        undefined,
+        { timeout: 5000 },
+      );
+      const domRows = await page.$$eval("#cmds li",
+        (lis) => lis.map((li) => ({
+          name: li.querySelector(".nm")?.textContent || "",
+          desc: li.querySelector(".ds")?.textContent || "",
+          hint: li.querySelector(".hint")?.textContent || null,
+        })),
+      );
+      assert.deepStrictEqual(domRows.map((r) => r.name).map((n) => n.replace(/^\//, "")),
+        expected.map((r) => r.name),
+        "dropdown lists exactly the matching commands");
+      domRows.forEach((r, i) => {
+        assert.strictEqual(r.desc, expected[i].desc, `row ${expected[i].name}: description shown`);
+        assert.strictEqual(r.hint, expected[i].hint, `row ${expected[i].name}: argument hint shown`);
+      });
+      // no-match query hides the dropdown again (the list is a filter, not
+      // a static overlay)
+      await page.fill("#composer", "/zzz-no-such-command");
+      await page.waitForSelector("#cmds.hidden", { state: "attached", timeout: 5000 });
+    }
+
+    console.error("[t11] completion");
+    // completion fills the composer: tap (the mobile-primary path) and Tab
+    // (the keyboard path). The optional-arg hint ([...]) gets the trailing
+    // space so the user types the arg next; the required hint (<...>) does
+    // not — the arg must follow immediately.
+    {
+      // type the query up to the row (the "/" query caps at 8 rows, so the
+      // seeded manifest commands are not in the initial dropdown)
+      const fillTap = async (name, query) => {
+        await page.fill("#composer", query);
+        await page.waitForFunction(
+          (n) => [...document.getElementById("cmds").children].some((li) => li.dataset.name === n),
+          name,
+          { timeout: 5000 },
+        );
+        await page.click(`#cmds li[data-name="${name}"]`);
+        await page.waitForSelector("#cmds.hidden", { state: "attached", timeout: 5000 });
+        return page.$eval("#composer", (el) => el.value);
+      };
+      const optVal = await fillTap("webext-opt", "/webext-o");
+      const reqVal = await fillTap("webext-req", "/webext-r");
+      // the byte contract, known-good literals: optional-arg hints ([...])
+      // get the trailing space so the arg is typed next; required (<...>)
+      // do not. (Same values the live list carries — the source above
+      // already asserted that.)
+      assert.strictEqual(optVal, "/webext-opt ",
+        "optional-arg completion: /name + trailing space (arg typed next)");
+      assert.strictEqual(reqVal, "/webext-req",
+        "required-arg completion: /name, no trailing space (arg comes next)");
+      // Tab completes the highlighted row too (the keyboard path)
+      await page.fill("#composer", "/we");
+      await page.waitForFunction(
+        () => document.getElementById("cmds").classList.contains("hidden") === false,
+        undefined,
+        { timeout: 5000 },
+      );
+      await page.press("#composer", "Tab");
+      await page.waitForSelector("#cmds.hidden", { state: "attached", timeout: 5000 });
+      const tabVal = await page.$eval("#composer", (el) => el.value);
+      assert.strictEqual(tabVal, "/webext-opt ",
+        `Tab completed the highlighted row (first /we match = seeded manifest command, optional hint -> trailing space), got ${JSON.stringify(tabVal)}`);
+      assert.strictEqual(await page.$eval("#composer", (el) => document.activeElement === el), true,
+        "completion keeps focus in the composer (no focus move)");
+    }
+
+    console.error("[t11] send closes");
+    // the fill IS what gets submitted: sending the completed optional-arg
+    // form submits `/name ` verbatim — the trailing space is part of the
+    // send (byte-exact pane-side oracle), and the send closes the dropdown.
+    {
+      const from = paneFileOffset(paneFile);
+      await page.fill("#composer", "/webext-opt ");
+      await page.press("#composer", "Enter");
+      const want = composerSendBytes("/webext-opt ");
+      await waitFor(() => paneDelta(paneFile, from).length >= want.length, 5000,
+        "pane received the completed form send");
+      bytesAre(paneDelta(paneFile, from), want,
+        "completed completion submits verbatim (trailing space included)");
+      // close on send: the submit cleared the composer, and the dropdown
+      // is hidden again (the documented interaction, asserted live).
+      assert.strictEqual(await page.$eval("#composer", (el) => el.value), "",
+        "send clears the composer");
+      await page.waitForSelector("#cmds.hidden", { state: "attached", timeout: 5000 });
+    }
+
+    console.error("[t11] outside tap");
+    // close on outside tap: a pointerdown OUTSIDE the dropdown (on the
+    // terminal wrap — a safe, focus-inert target) dismisses the dropdown
+    // WITHOUT touching the composer (the dismiss must not eat typed text);
+    // a keypress inside the composer re-filters instead (the documented
+    // exception — typing must re-open the list, not be swallowed by it).
+    {
+      // the query stays matching through the re-open: "/w" (matches the
+      // seeded webext-* commands), then "/we" after the re-open
+      await page.fill("#composer", "/w");
+      await page.waitForFunction(
+        () => document.getElementById("cmds").classList.contains("hidden") === false,
+        undefined,
+        { timeout: 5000 },
+      );
+      await page.dispatchEvent("#term-wrap", "pointerdown", { button: 0, bubbles: true });
+      await page.waitForSelector("#cmds.hidden", { state: "attached", timeout: 5000 });
+      assert.strictEqual(await page.$eval("#composer", (el) => el.value), "/w",
+        "outside-tap dismiss keeps the composer text");
+      await page.locator("#composer").press("e");
+      await page.waitForFunction(
+        () => document.getElementById("cmds").classList.contains("hidden") === false,
+        undefined,
+        { timeout: 5000 },
+      );
+      assert.strictEqual(await page.$eval("#composer", (el) => el.value), "/we",
+        "inside-composer typing re-filters (the dropdown re-opens)");
+      await page.fill("#composer", "");
+    }
+
     // ---- stored-token re-login: a new page in the same context skips
     // /auth — init() verifies the stored token against the bridge and
     // goes straight to the app.
@@ -319,7 +513,7 @@ async function testBrowser({ pw, port, token, tokenFile, id, bin, pane, paneFile
     }
 
     await context.close();
-    console.error("[test] web UI login → switcher → live pane verified in a real browser");
+    console.error("[test] web UI login → switcher → live pane → composer → autocomplete verified in a real browser");
   } finally {
     await browser.close();
   }
@@ -417,6 +611,29 @@ async function testHttp({ port, token, id, bin, pane, paneFile }) {
     bytesAre(paneDelta(paneFile, from), want, `toolbar ${key}: pane received the named key then the flushing enter`);
   }
 
+  // ---- ticket 11 (HTTP mode): the dropdown's LIST SOURCE the page's
+  // autocomplete serves from — the seeded extension manifest (the exact
+  // shape index.ts:writeManifest writes), the seeded prompt template, and
+  // the bridge's built-ins (the live list, not a fixture) — plus the
+  // served page's dropdown wiring (the #cmds element, the ./commands.js
+  // helpers import, the /api/commands fetch). The DOM behaviour itself is
+  // browser-mode only (needs the page's render loop).
+  {
+    const cmds = await httpJson(port, "GET", `/api/commands?token=${token}`);
+    assert.strictEqual(cmds.status, 200, "dropdown source: /api/commands accepts the page's token");
+    const list = cmds.json.commands;
+    const seededExt = list.find((c) => c.name === "webext-opt");
+    assert(seededExt && seededExt.argumentHint === "[target]",
+      "dropdown source: the seeded extension manifest command is served with its argument hint");
+    const seededTpl = list.find((c) => c.name === "tplgreet");
+    assert(seededTpl && seededTpl.description === "Seeded template greet" && seededTpl.argumentHint === "[who]",
+      "dropdown source: the seeded prompt template is served with frontmatter metadata");
+    assert(list.some((c) => c.name === "model"), "dropdown source: the bridge's built-ins are in the list");
+    assert(html.includes('id="cmds"'), "served page carries the autocomplete dropdown element");
+    assert(html.includes("./commands.js"), "served page imports the autocomplete helpers (matchCommands/buildCompletion)");
+    assert(html.includes("/api/commands"), "served page fetches the command list from the bridge");
+  }
+
   s.w.close();
 
   // ---- rejected token: a stored token that is no longer valid is
@@ -428,7 +645,7 @@ async function testHttp({ port, token, id, bin, pane, paneFile }) {
     const badTok = await httpJson(port, "GET", `/sessions?token=${token}`);
     assert.strictEqual(badTok.status, 401, "rejected token: GET /sessions 401s");
   }
-  console.error("[test] web UI login → switcher → live pane verified at HTTP level (no playwright)");
+  console.error("[test] web UI login → switcher → live pane → composer → autocomplete verified at HTTP level (no playwright)");
 }
 
 let token = null;
@@ -449,6 +666,23 @@ try {
   fs.writeFileSync(tokenFile, token + "\n", { mode: 0o600 });
   const testHome = path.join(os.tmpdir(), `mirror-web-ui-home-${process.pid}`);
   fs.mkdirSync(path.join(testHome, ".pi", "mirror"), { recursive: true });
+
+  // The command list the page's autocomplete fetches is seeded BEFORE the
+  // bridge starts (the first /api/commands response seeds the bridge's TTL
+  // cache): the extension manifest — the exact shape index.ts:writeManifest
+  // writes, i.e. the projection of the extension's registered commands — and
+  // one prompt template (pi 1.6.0 frontmatter: description + argument-hint).
+  // The dropdown's list is then the bridge's REAL command list: manifest +
+  // templates + built-ins, not a hardcoded fixture.
+  fs.writeFileSync(path.join(testHome, ".pi", "mirror", "commands.json"), JSON.stringify({
+    commands: [
+      { name: "webext-opt", description: "Seeded extension optional-arg", argumentHint: "[target]" },
+      { name: "webext-req", description: "Seeded extension required-arg", argumentHint: "<file>" },
+    ],
+  }, null, 2) + "\n");
+  fs.mkdirSync(path.join(testHome, ".pi", "agent", "prompts"), { recursive: true });
+  fs.writeFileSync(path.join(testHome, ".pi", "agent", "prompts", "tplgreet.md"),
+    "---\ndescription: Seeded template greet\nargument-hint: \"[who]\"\n---\nGreet the user warmly.\n");
 
   bridgeProc = spawn(process.execPath, [SERVER], {
     env: { ...process.env, MIRROR_PORT: String(port), MIRROR_TOKEN_FILE: tokenFile, MIRROR_HOME: testHome, MIRROR_AUTH_LOCK_MS: "200", MIRROR_HISTORY_LIMIT: "200" },
