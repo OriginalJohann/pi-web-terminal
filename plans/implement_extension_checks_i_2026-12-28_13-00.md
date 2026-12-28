@@ -1,7 +1,7 @@
 # Implement ticket 07 — Extension checks I (survival + teardown, automated)
 
-Ticket: `.scratch/pi-web-terminal-fully-automated/issues/07-extension-checks-i.md`
-Spec: `.scratch/pi-web-terminal-fully-automated/spec.md` (1st spec: fully automated
+Ticket: `.scratch/01-pi-web-terminal-fully-automated/issues/07-extension-checks-i.md`
+Spec: `.scratch/01-pi-web-terminal-fully-automated/spec.md` (1st spec: fully automated
 verification + pi-install packaging).
 
 Automate three of the five manual extension checks, driven through the fake-pi

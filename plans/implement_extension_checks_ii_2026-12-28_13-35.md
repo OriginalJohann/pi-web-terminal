@@ -1,6 +1,6 @@
 # Implement ticket 08 — Extension checks II (/new single-entry + start/stop toggle, docs synced)
 
-**Ticket:** `.scratch/pi-web-terminal-fully-automated/issues/08-extension-checks-ii.md`
+**Ticket:** `.scratch/01-pi-web-terminal-fully-automated/issues/08-extension-checks-ii.md`
 **Status:** done
 
 Automate the remaining two of the five manual extension checks, driven through

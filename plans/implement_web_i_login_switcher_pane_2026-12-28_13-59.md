@@ -1,6 +1,6 @@
 # Implement ticket 09 — Web I: login → switcher → live pane, in a real browser
 
-**Ticket:** `.scratch/pi-web-terminal-fully-automated/issues/09-web-login-switcher-pane.md`
+**Ticket:** `.scratch/01-pi-web-terminal-fully-automated/issues/09-web-login-switcher-pane.md`
 **Status:** in progress
 
 The phone-side page verified against the test bridge. Per user decision

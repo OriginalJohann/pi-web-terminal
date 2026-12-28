@@ -14,7 +14,7 @@ pi-web-terminal/
 │       └── 0001-typecheck-lint-gate.md   # "no build step" refined: verification gate, not build output
 ├── plans/                        # one file per task, timestamped snake_case (AGENTS rule) — historical record only
 ├── .scratch/                     # local issue-tracker lane (git-ignored)
-│   └── pi-web-terminal-fully-automated/  # spec.md + issues/ for the fully-automated verification & pi-install packaging effort
+│   └── 01-pi-web-terminal-fully-automated/  # spec.md + issues/ for the fully-automated verification & pi-install packaging effort
 ├── scratchpad/                   # temporary working files (git-ignored; deleted after confirmed commits)
 ├── test/
 │   ├── bridge.test.mjs           # integration test (run via `cd pi-tmux-mirror && npm test`); dev-only — kept OUTSIDE pi-tmux-mirror/ so rollout copies (cp -r package, /mirror-install) never ship it
