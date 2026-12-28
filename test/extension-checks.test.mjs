@@ -95,6 +95,13 @@ async function until(fn, ms, what) {
   }
 }
 
+// The phone list: GET /sessions (token-gated, shared-only) — what the
+// phone's session switcher renders.
+async function phoneList(port, token) {
+  const r = await fetch(`http://127.0.0.1:${port}/sessions?token=${token}`);
+  return (await r.json()).sessions;
+}
+
 // A phone-side stream client for one session: records the close reason and
 // any {type:"closed"} frame ("session ended" on the phone). Screen/size
 // frames are not JSON control frames — a parse failure is not an error.
@@ -114,7 +121,9 @@ function openStream(port, token, sessionId) {
       } catch { /* screen/scrollback frame — not a control frame */ }
     });
     w.on("error", (e) => reject(new Error(`ws: ${e.message}`)));
-    setTimeout(() => reject(new Error("ws open timeout")), 5000);
+    // unref'd: a late timeout must not keep the test process alive after a
+    // successful open (reject-after-settle is a no-op anyway).
+    setTimeout(() => reject(new Error("ws open timeout")), 5000).unref();
   });
 }
 
@@ -272,10 +281,10 @@ async function main() {
   await until(async () => (await get()).status === 200, 10000, "/new re-registration on the real bridge");
   // The phone list = GET /sessions (token-gated, shared-only): EXACTLY ONE
   // entry, this pane, shared (inherited — /new never unshares).
-  const list = (await fetch(`http://127.0.0.1:${port}/sessions?token=${token}`).then((r) => r.json()));
-  assert.strictEqual(list.sessions.length, 1, "the phone list keeps exactly ONE entry after /new");
-  assert.strictEqual(list.sessions[0].id, id, "the single entry is this pane");
-  assert.strictEqual(list.sessions[0].shared, true, "/new keeps the pane correctly shared (share survives the pi session cycle)");
+  const list = await phoneList(port, token);
+  assert.strictEqual(list.length, 1, "the phone list keeps exactly ONE entry after /new");
+  assert.strictEqual(list[0].id, id, "the single entry is this pane");
+  assert.strictEqual(list[0].shared, true, "/new keeps the pane correctly shared (share survives the pi session cycle)");
   // The phone stream must NOT say "session ended": a real phone client sits
   // on the session through the whole cycle.
   const stream = await openStream(port, token, id);
@@ -298,13 +307,13 @@ async function main() {
   // alone (the keep-alive POST shared:false) can never flip it either way.
   await fake.invoke("mirror-start", "", newCtx);
   await until(async () => (await get()).json.shared === true, 5000, "/mirror-start flips shared:true");
-  let list2 = (await fetch(`http://127.0.0.1:${port}/sessions?token=${token}`).then((r) => r.json()));
-  assert.strictEqual(list2.sessions.length, 1, "shared: exactly one entry in the phone list");
+  let list2 = await phoneList(port, token);
+  assert.strictEqual(list2.length, 1, "shared: exactly one entry in the phone list");
   // The stop side, asserted from the phone side: shared-only list is EMPTY.
   await fake.invoke("mirror-stop", "", newCtx);
   await until(async () => (await get()).json.shared === false, 5000, "/mirror-stop flips shared:false");
-  list2 = (await fetch(`http://127.0.0.1:${port}/sessions?token=${token}`).then((r) => r.json()));
-  assert.strictEqual(list2.sessions.length, 0, "unshared: the phone list is empty (shared-only)");
+  list2 = await phoneList(port, token);
+  assert.strictEqual(list2.length, 0, "unshared: the phone list is empty (shared-only)");
   // And the toggle is live both ways: start again (the pane's recorded share
   // was false after the stop — an inherited-share regression would flip it
   // back to true on this re-registration... the flag is PATCH-owned).
