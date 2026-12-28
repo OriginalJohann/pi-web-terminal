@@ -22,7 +22,7 @@
     "start": "node bridge/server.mjs",
     "lint": "oxlint",
     "typecheck": "tsc --noEmit",
-    "test": "node ../test/bridge.test.mjs && node ../test/handover.test.mjs && node ../test/extension.test.mjs",
+    "test": "node ../test/bridge.test.mjs && node ../test/handover.test.mjs && node ../test/extension.test.mjs && node ../test/extension-checks.test.mjs",
     "check": "npm run typecheck && npm run lint -- --deny-warnings && npm test"
   },
   "dependencies": {

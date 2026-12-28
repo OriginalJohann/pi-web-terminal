@@ -373,8 +373,15 @@ export default function (pi: ExtensionAPI) {
     // Idempotent re-register every 60s while this pi runs. Recreated on every
     // session_start (not just the first) so the interval's closure always holds
     // the CURRENT session file — /new or /resume swap it in the same process.
+    // MIRROR_KEEPALIVE_MS is the test seam that shortens the interval (the
+    // extension runs in-process under the fake-pi fixture, so an env override
+    // read here IS the injection; same pattern as the bridge's
+    // MIRROR_AUTH_LOCK_MS) — tests never wait the real 60 s.
     if (keepAliveTimer) clearInterval(keepAliveTimer);
-    keepAliveTimer = setInterval(() => registerWithBridge(sessionFile, ctx.cwd, 0, ctx), 60000);
+    const keepAliveMs = Number(process.env.MIRROR_KEEPALIVE_MS) > 0
+        ? Number(process.env.MIRROR_KEEPALIVE_MS)
+        : 60000;
+    keepAliveTimer = setInterval(() => registerWithBridge(sessionFile, ctx.cwd, 0, ctx), keepAliveMs);
     keepAliveTimer.unref?.();
   });
 
