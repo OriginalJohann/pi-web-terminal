@@ -43,8 +43,8 @@ verified against installed pi 1.11.0 (`core/package-manager.js`):
       path + git ref), `files` boundary, no-op gone; update tree
 - [x] 7. verify: `pi install <local path>` (throwaway HOME) + `pi list`;
       `npm run check` green; installed copy boots bridge (ws resolves)
-- [ ] 8. commit to current branch
-- [ ] 9. `code-review` skill; commit fixes on top
+- [x] 8. commit to current branch (`2d8c4c3`)
+- [x] 9. `code-review` skill; commit fixes on top (two-axis review: 0 hard findings, no code fixes needed)
 
 ## Notes
 - `files` also scopes `npm pack` — "rollout ships exactly the documented tree."
