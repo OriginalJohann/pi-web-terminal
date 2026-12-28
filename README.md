@@ -19,18 +19,18 @@ phone renders exactly what tmux renders, and keystrokes from the phone land in t
 ```
 pi (in a tmux pane)  ←── capture-pane polling ──  bridge (node, HTTP+WS)  ←── WS ──  phone (xterm.js)
       │
-      └── pi-tmux-mirror/index.ts  (/mirror-* commands) — registers the session, auto-starts the bridge
+      └── index.ts  (/mirror-* commands, package entry) — registers the session, auto-starts the bridge
 ```
 
 ## Components
 
 | Path | What it is |
 | --- | --- |
-| `pi-tmux-mirror/` | The extension **package** (pi package layout, same convention as e.g. pi-blackhole): `package.json` with `"pi": {"extensions": ["./index.ts"]}`. Drop the directory into `~/.pi/agent/extensions/` — pi discovers it by directory scan, no flags needed. |
-| `pi-tmux-mirror/index.ts` | The extension itself (package entry): auto-registers tmux panes running pi, exposes the `/mirror-*` commands, auto-starts the bridge, hands non-tmux pi sessions into tmux (`/mirror-tmux`). Plain `.ts` — pi loads it directly, no build step. |
-| `pi-tmux-mirror/bridge/server.mjs` | The bridge entry point (Node, ESM, dep: `ws` only): the HTTP router + `/stream` WebSocket wiring + lifecycle. The session registry + capture loop live in `registry.mjs`, auth/rate-limiting in `auth.mjs`, the `bridge.log` ownership in `log.mjs`, and tmux execution in `tmux.mjs`. It polls `tmux capture-pane` @150 ms (per session), diffs the screen line-by-line, sends changed lines over a WebSocket; input via `tmux send-keys`. Serves the web UI and a small loopback REST API. |
-| `pi-tmux-mirror/bridge/web/index.html` | The phone UI: login screen, session switcher, read-only xterm.js (vendored locally — no CDN), the composer as the **only** writing input, small Esc/Enter/↑/↓ toolbar. No build step. |
-| `pi-tmux-mirror/node_modules/` | The only dependency: `ws` (declared in the package root manifest; `npm ci` at the package root). |
+| This repo (root) | The extension **package** — repo root == package root (pi-discord-bridge layout). `package.json` with `"pi": {"extensions": ["./index.ts"]}` and a `files` boundary shipping exactly the documented tree. Install with `pi install <path>` (local) or `pi install git:<host>/<owner>/<repo>` — pi reads the manifest and jiti-loads the entry. No build step. |
+| `index.ts` | The extension itself (package entry): auto-registers tmux panes running pi, exposes the `/mirror-*` commands, auto-starts the bridge, hands non-tmux pi sessions into tmux (`/mirror-tmux`). Plain `.ts` — pi loads it directly, no build step. |
+| `bridge/server.mjs` | The bridge entry point (Node, ESM, dep: `ws` only): the HTTP router + `/stream` WebSocket wiring + lifecycle. The session registry + capture loop live in `registry.mjs`, auth/rate-limiting in `auth.mjs`, the `bridge.log` ownership in `log.mjs`, and tmux execution in `tmux.mjs`. It polls `tmux capture-pane` @150 ms (per session), diffs the screen line-by-line, sends changed lines over a WebSocket; input via `tmux send-keys`. Serves the web UI and a small loopback REST API. |
+| `bridge/web/index.html` | The phone UI: login screen, session switcher, read-only xterm.js (vendored locally — no CDN), the composer as the **only** writing input, small Esc/Enter/↑/↓ toolbar. No build step. |
+| `node_modules/` | The only runtime dependency: `ws` (declared in the package root `package.json`; `npm ci`/`npm install` at the package root). A git install runs `npm install --omit=dev` at the clone root automatically. |
 
 State lives in `~/.pi/mirror/`:
 

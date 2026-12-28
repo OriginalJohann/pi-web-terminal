@@ -45,7 +45,7 @@
 // real. The pane is a REAL tmux pane (running `cat`) so the bridge liveness
 // sweep's probes succeed and never report "session ended".
 //
-// Run: cd pi-tmux-mirror && npm test   (requires tmux on PATH).
+// Run: npm test   (requires tmux on PATH).
 
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
@@ -62,9 +62,9 @@ const execFileP = promisify(execFile);
 // The test file lives outside the package, so a bare "ws" wouldn't resolve
 // from it — resolve the package's dependency rooted at the package (same
 // import path as bridge.test.mjs).
-const requirePkgRoot = createRequire(new URL("../pi-tmux-mirror/index.ts", import.meta.url));
+const requirePkgRoot = createRequire(new URL("../index.ts", import.meta.url));
 const WebSocket = requirePkgRoot("ws");
-const SERVER = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "pi-tmux-mirror", "bridge", "server.mjs");
+const SERVER = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bridge", "server.mjs");
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -180,7 +180,7 @@ async function main() {
   process.env.TMUX_PANE = paneId;
   process.env.MIRROR_KEEPALIVE_MS = "150";
 
-  const { default: factory } = await import("../pi-tmux-mirror/index.ts");
+  const { default: factory } = await import("../index.ts");
   const { createFakePi, makeContext } = await import("./fake-pi.mts");
   const fake = createFakePi();
   await factory(fake.pi);

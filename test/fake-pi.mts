@@ -19,7 +19,7 @@
 //
 // .mts so it is unambiguously ESM under the gate's NodeNext resolution; runs
 // directly under Node (type-stripping) — no build step. Lives in the
-// workspace-root test/ dir (outside pi-tmux-mirror/), so rollout copies never
+// repo-root test/ dir (outside the package files boundary), so rollout copies never
 // ship it.
 
 // The installed pi's extension types (one contract, two consumers). A bare
@@ -32,7 +32,7 @@ import type {
   ExtensionUIContext,
   SessionShutdownEvent,
   SessionStartEvent,
-} from "../pi-tmux-mirror/node_modules/@earendil-works/pi-coding-agent/dist/index.js";
+} from "../node_modules/@earendil-works/pi-coding-agent/dist/index.js";
 
 // ---------------------------------------------------------------------------
 // Recording UI: every user-visible call is captured for later assertion.
@@ -188,7 +188,7 @@ export interface FakePi {
 
 /**
  * Create the fake pi. Then load the real factory: `factory(fake.pi)` (the
- * factory is `export default` from pi-tmux-mirror/index.ts).
+ * factory is `export default` from index.ts (the package entry).
  */
 export function createFakePi(): FakePi {
   const handlers: Partial<Record<"session_start" | "session_shutdown", (event: unknown, ctx: ExtensionContext) => unknown>> = {};

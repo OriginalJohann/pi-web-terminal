@@ -6,7 +6,7 @@
 // the fake-pi fixture live above it.
 
 import assert from "node:assert";
-import { runHandover, paneCommand } from "../pi-tmux-mirror/lib/handover.mjs";
+import { runHandover, paneCommand } from "../lib/handover.mjs";
 
 // ---- fakes -----------------------------------------------------------------
 

@@ -12,7 +12,7 @@
 // real tmux pane — registration only needs the bridge, and the display-name
 // tmux lookup falls back to the session-file basename (caught, non-fatal).
 //
-// Run: cd pi-tmux-mirror && npm test   (no tmux required for THIS file).
+// Run: npm test   (no tmux required for THIS file).
 
 import { spawn } from "node:child_process";
 import net from "node:net";
@@ -21,10 +21,9 @@ import os from "node:os";
 import fs from "node:fs";
 import assert from "node:assert";
 import { fileURLToPath } from "node:url";
-import { createRequire } from "node:module";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const SERVER = path.join(HERE, "..", "pi-tmux-mirror", "bridge", "server.mjs");
+const SERVER = path.join(HERE, "..", "bridge", "server.mjs");
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -79,7 +78,7 @@ async function main() {
   process.env.TMUX_PANE = PANE;
 
   // Import the REAL factory + the fixture (both .ts — Node strips types).
-  const { default: factory } = await import("../pi-tmux-mirror/index.ts");
+  const { default: factory } = await import("../index.ts");
   const { createFakePi, makeContext } = await import("./fake-pi.mts");
 
   // The factory registers the real command set (manifest source of truth).

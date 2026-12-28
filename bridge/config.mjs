@@ -2,9 +2,10 @@
 // bridge modules that need the values (log.mjs, registry.mjs read them via
 // env; the extension passes them at bridge spawn).
 //
-// The config file is `mirror.json` in the extension's ROOT install dir, e.g.
-//   ~/.pi/agent/extensions/pi-tmux-mirror/mirror.json   (installed layout)
-//   <workspace>/pi-tmux-mirror/mirror.json              (repo layout)
+// The config file is `mirror.json` in the package ROOT dir (the dir that
+// holds index.ts — repo root == package root, cf. pi-discord-bridge layout):
+//   <package root>/mirror.json   (installed: the package install dir;
+//                                  repo: the repo root)
 // Keys (all optional; missing file / missing keys / malformed JSON => defaults):
 //   "historyLimit": int >= 1  — tmux history-limit (and the scrollback lines
 //                                the web UI can scroll back to). Default 20000.

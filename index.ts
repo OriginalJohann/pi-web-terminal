@@ -19,14 +19,14 @@ const MIRROR_DIR = path.join(os.homedir(), ".pi", "mirror");
 let EXT_DIR: string | null = null;
 try { EXT_DIR = path.dirname(fileURLToPath(import.meta.url)); } catch {}
 
-// Bridge dir resolution: 1) pi cwd (dev, workspace), 2) next to this file —
-// either <same dir>/bridge (installed layout) or ../bridge (repo layout:
-// extensions/mirror.ts + bridge/). There is no separate installed copy:
-// the extension dir always ships bridge/, so findBridgeDir finds it there.
+// Bridge dir resolution: the package root always ships bridge/ next to this
+// entry file (repo root == package root, cf. pi-discord-bridge layout), so
+// EXT_DIR/bridge is the canonical candidate; <pi cwd>/bridge covers running
+// pi from a checkout root. There is no separate installed copy.
 function findBridgeDir(cwd: string): string | null {
   const candidates = [
-    path.join(cwd, "pi-tmux-mirror", "bridge"),   // running pi from the workspace (repo layout)
-    ...(EXT_DIR ? [path.join(EXT_DIR, "bridge"), path.join(EXT_DIR, "..", "bridge")] : []),
+    ...(EXT_DIR ? [path.join(EXT_DIR, "bridge")] : []),
+    path.join(cwd, "bridge"),
   ];
   for (const c of candidates) {
     try { if (fs.existsSync(path.join(c, "server.mjs"))) return c; } catch {}
@@ -46,9 +46,9 @@ const TOKEN_FILE = path.join(MIRROR_DIR, "token");
 const BRIDGE_LOG = path.join(BRIDGE_STATE_DIR, "bridge.log");
 const BRIDGE_PID_FILE = path.join(BRIDGE_STATE_DIR, "bridge.pid");
 
-// Extension config: mirror.json in the extension ROOT install dir (e.g.
-// ~/.pi/agent/extensions/pi-tmux-mirror/mirror.json — see bridge/config.mjs
-// for keys and defaults). Read once at load: a change takes effect on the
+// Extension config: mirror.json in the package ROOT dir (the dir holding
+// this entry file — the install location; see bridge/config.mjs for keys and
+// defaults). Read once at load: a change takes effect on the
 // next pi start. `historyLimit` = the tmux history-limit the extension
 // applies to mirrored tmux servers AND the scrollback the web UI can scroll
 // back to; `logging` = whether the bridge writes its log (the extension dir's
@@ -785,13 +785,6 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
-  // ---- /mirror-install ---------------------------------------------------
-  reg("mirror-install", {
-    description: "no-op: the bridge is installed with the extension (no separate copy to install)",
-    handler: async (_args: string, ctx: any) => {
-      ctx.ui.notify("mirror: nothing to install — the bridge ships in the extension dir (bridge/) and findBridgeDir uses it directly. Runtime state (log/pid/commands.json) lives in the extension dir's .runtime/; the token in ~/.pi/mirror.", "info");
-    },
-  });
   // Load-time: project the registered commands into ~/.pi/mirror/commands.json
   // for the bridge's GET /api/commands (see writeManifest above).
   writeManifest(registered);

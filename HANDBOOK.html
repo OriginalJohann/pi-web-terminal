@@ -299,11 +299,6 @@
       <tr><td><code>/mirror-password</code></td>
           <td>Opens the password file in pi's built-in editor; submit = new password, live.
               Empty submit = unchanged.</td></tr>
-      <tr><td><code>/mirror-install [path]</code></td>
-          <td>Copies the bridge (server.mjs, web/, node_modules/) to
-              <code>~/.pi/mirror/bridge/</code> so the extension works from
-              <strong>any</strong> cwd, even without this checkout on disk.
-              <code>path</code> = workspace or bridge dir (auto-detected when omitted). One-time.</td></tr>
       <tr><td><code>/mirror-tmux</code></td>
           <td>For pi <strong>outside</strong> tmux: confirms, hands over to a tmux session
               that resumes this session file (<code>pi --session &lt;file&gt;</code>), then
@@ -329,24 +324,17 @@
       <li><strong>Make sure pi works</strong> in that environment (your normal pi install —
           it brings its own node; the bridge is started under that same node, so the shell
           does <strong>not</strong> need node on PATH for the bridge).</li>
-      <li><strong>Use the extension</strong> — either ad hoc (pi also resolves package dirs):
-<pre><code>pi --extension ./pi-tmux-mirror</code></pre>
-          or globally for all your pi sessions — pi discovers package dirs under
-          <code>~/.pi/agent/extensions/</code> automatically:
-<pre><code>cp -r pi-tmux-mirror ~/.pi/agent/extensions/</code></pre>
-          <p><strong>Where the extension finds <code>bridge/</code></strong> (first match wins):</p>
-          <ol>
-            <li><code>&lt;pi cwd&gt;/bridge/</code> — so running pi in this workspace just works,
-                no install needed;</li>
-            <li><code>bridge/</code> inside the package, next to <code>index.ts</code> (so the
-                installed <code>~/.pi/agent/extensions/pi-tmux-mirror/bridge/</code> is found
-                automatically);</li>
-            <li><code>~/.pi/mirror/bridge/</code> — the installed copy, made by one-time
-                <code>/mirror-install &lt;path-to-this-workspace&gt;</code> (run inside pi).
-                Use this if you want to run pi from other directories or not keep this
-                checkout on disk. The copy includes <code>node_modules/</code> (the
-                <code>ws</code> package), so nothing else is needed after install.</li>
-          </ol></li>
+      <li><strong>Use the extension</strong> — either ad hoc for one run (pi also resolves a
+          package path):
+<pre><code>pi --extension .</code></pre>
+          or install it for all your pi sessions (repo root == package root, so install the
+          repo itself):
+<pre><code>pi install /path/to/pi-web-terminal
+pi install git:&lt;host&gt;/&lt;owner&gt;/pi-web-terminal   # git reference form</code></pre>
+          <p><strong>Where the extension finds <code>bridge/</code></strong> (first match wins):
+          the package root always ships <code>bridge/</code> next to <code>index.ts</code> —
+          <code>&lt;install dir&gt;/bridge/</code>, and <code>&lt;pi cwd&gt;/bridge/</code> when you
+          run pi from this checkout root. No separate installed copy is made or needed.</p></li>
       <li><strong>Run pi inside tmux</strong> (fresh or existing server — any socket; the
           extension reads <code>$TMUX</code> / <code>$TMUX_PANE</code> and works with
           <code>-L &lt;socket&gt;</code> setups too):
@@ -402,14 +390,12 @@ pi</code></pre></li>
           this machine, that's it.</li>
       <li><strong>Install the bridge's one dependency</strong> (already done in this working
           copy; needed for a fresh clone):
-<pre><code>cd pi-tmux-mirror
-npm install        # installs: ws</code></pre></li>
+<pre><code>npm install        # at the repo root (= package root); installs: ws</code></pre></li>
       <li><strong>Install the extension</strong> (same as Nix, step 3):
-          <code>cp -r pi-tmux-mirror ~/.pi/agent/extensions/</code>. The bridge lives inside
-          the package (<code>pi-tmux-mirror/bridge/</code>, incl.
-          <code>node_modules/</code>), so this one copy is complete — no further install step
-          needed. (<code>/mirror-install &lt;path-to-this-workspace&gt;</code> remains as an
-          alternative that copies the bridge to <code>~/.pi/mirror/bridge/</code>.)</li>
+          <code>pi install /path/to/pi-web-terminal</code> (or the <code>git:</code> reference).
+          The bridge lives inside the package (<code>bridge/</code>, incl.
+          <code>node_modules/</code>) at the package root, so the install is complete — no
+          further step needed.</li>
       <li><strong>tmux → pi → <code>/mirror-start</code></strong> — identical to Nix steps
           4–5 above. <code>~/.pi/mirror/</code> (password, log, pid) is created on first use.</li>
     </ol>
@@ -426,13 +412,12 @@ npm install        # installs: ws</code></pre></li>
       <li>The bridge is a plain <code>node bridge/server.mjs</code> — logs to
           <code>~/.pi/mirror/bridge.log</code> (or the terminal when spawned by the
           extension), state in <code>~/.pi/mirror/</code>. Optional config:
-          <code>mirror.json</code> in the extension root
-          (<code>pi-tmux-mirror/mirror.json</code> in the repo,
-          <code>~/.pi/agent/extensions/pi-tmux-mirror/mirror.json</code> installed) —
+          <code>mirror.json</code> in the package root
+          (<code>mirror.json</code> in the repo, at the install dir when installed) —
           <code>{"historyLimit": 20000, "logging": true}</code>; absent file/keys fall back
           to those defaults.</li>
       <li><code>scratchpad/</code> holds throwaway test scripts (not part of the product).</li>
-      <li><code>cd pi-tmux-mirror &amp;&amp; npm run check</code> — the one documented gate
+      <li><code>npm run check</code> (at the repo root) — the one documented gate
           (typecheck, then lint, then the test suite): real tmux on an isolated socket,
           random port; covers registration, input roundtrip, close-kills-pane,
           dead-session sweep — and drives the <strong>extension itself</strong> (a fake-pi
@@ -441,9 +426,10 @@ npm install        # installs: ws</code></pre></li>
           <code>quit</code> deregistration, <code>/mirror-start</code>/<code>/mirror-stop</code>
           share toggle. <strong>No manual checks are required before shipping extension
           changes — the suite is the recorded check.</strong> The tests live in the
-          workspace-root <code>test/</code> dir, <strong>outside</strong> the extension package
-          and the deployed <code>bridge/</code> copy — a dev artifact, never shipped to
-          <code>~/.pi/agent/extensions/</code> or <code>~/.pi/mirror/bridge/</code>.</li>
+          repo-root <code>test/</code> dir, <strong>outside</strong> the package's <code>files</code>
+          boundary (<code>index.ts</code>, <code>lib/</code>, <code>bridge/</code>,
+          <code>mirror.json</code>) — a dev artifact, never shipped by <code>npm pack</code> /
+          <code>pi install</code>.</li>
       <li>Spec-driven development: specs live in the home repo&apos;s <code>.scratch/</code> lane; domain language in <code>GLOSSARY.md</code>; decisions in <code>docs/adr/</code>. Plan/history: <code>plans/</code>.</li>
     </ul>
   </section>

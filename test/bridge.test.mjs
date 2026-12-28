@@ -1,7 +1,8 @@
 // Bridge integration test: real tmux (isolated socket) + real bridge (random port).
-// Dev-only: lives in the workspace-root test/ dir (outside pi-tmux-mirror/ and
-// bridge/), so rollout copies (cp -r package, /mirror-install) never ship it.
-// Run: cd pi-tmux-mirror && npm test   (requires tmux on PATH and a token
+// Dev-only: lives in the repo-root test/ dir, OUTSIDE the package's `files`
+// boundary (index.ts, lib/, bridge/, mirror.json), so npm pack / pi install
+// never ship it.
+// Run: npm test   (requires tmux on PATH and a token
 // in ~/.pi/mirror/token for the WS parts — the bridge reads the SAME file, so
 // the user's real password authenticates the test bridge.)
 // Exit: 0 = pass, 1 = fail, 2 = environment (no tmux).
@@ -15,23 +16,23 @@ import os from "node:os";
 import fs from "node:fs";
 import assert from "node:assert";
 import { fileURLToPath } from "node:url";
-import { normalizeScreen, diffScreen } from "../pi-tmux-mirror/bridge/screen.mjs";
-import { parseTemplate, mergeCommands, buildCommandList } from "../pi-tmux-mirror/bridge/commands.mjs";
-import { matchCommands, buildCompletion } from "../pi-tmux-mirror/bridge/web/commands.js";
-import { classifyFrame } from "../pi-tmux-mirror/bridge/web/frames.js";
-import { checkToken, authResetForTest } from "../pi-tmux-mirror/bridge/auth.mjs";
-import { sendHistoryFrame } from "../pi-tmux-mirror/bridge/registry.mjs";
-import { loadConfig } from "../pi-tmux-mirror/bridge/config.mjs";
-import { buildManifest } from "../pi-tmux-mirror/index.ts";
+import { normalizeScreen, diffScreen } from "../bridge/screen.mjs";
+import { parseTemplate, mergeCommands, buildCommandList } from "../bridge/commands.mjs";
+import { matchCommands, buildCompletion } from "../bridge/web/commands.js";
+import { classifyFrame } from "../bridge/web/frames.js";
+import { checkToken, authResetForTest } from "../bridge/auth.mjs";
+import { sendHistoryFrame } from "../bridge/registry.mjs";
+import { loadConfig } from "../bridge/config.mjs";
+import { buildManifest } from "../index.ts";
 import { createRequire } from "node:module";
 // The test file lives outside the package, so a bare "ws" wouldn't resolve from
 // it. Resolve the package's dependency the normal way, rooted at the package:
-const requirePkgRoot = createRequire(new URL("../pi-tmux-mirror/index.ts", import.meta.url));
+const requirePkgRoot = createRequire(new URL("../index.ts", import.meta.url));
 const WebSocket = requirePkgRoot("ws");
 
 const execFileP = promisify(execFile);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const BRIDGE_DIR = path.join(HERE, "..", "pi-tmux-mirror", "bridge");
+const BRIDGE_DIR = path.join(HERE, "..", "bridge");
 const SERVER = path.join(BRIDGE_DIR, "server.mjs");
 const SOCK = `bridge-test-${process.pid}`;
 

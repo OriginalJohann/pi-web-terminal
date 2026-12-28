@@ -37,8 +37,8 @@
 // Both modes drive the same real tmux `cat` pane (phone-shaped 50x100)
 // registered shared against the same test bridge instance.
 //
-// Dev-only: lives in the workspace-root test/ dir (outside pi-tmux-mirror/),
-// so rollout copies never ship it. Run: cd pi-tmux-mirror && npm test.
+// Dev-only: lives in the repo-root test/ dir (outside the package files boundary),
+// so rollout copies never ship it. Run: npm test.
 // Exit: 0 = pass, 1 = fail, 2 = environment (no tmux).
 
 import { spawn, execFile } from "node:child_process";
@@ -51,7 +51,7 @@ import assert from "node:assert";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
-const requirePkgRoot = createRequire(new URL("../pi-tmux-mirror/index.ts", import.meta.url));
+const requirePkgRoot = createRequire(new URL("../index.ts", import.meta.url));
 const requireHome = createRequire(import.meta.url);
 const { WebSocket } = requirePkgRoot("ws"); // the package's declared runtime dep
 
@@ -84,7 +84,7 @@ function loadPlaywright() {
 
 const execFileP = promisify(execFile);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const BRIDGE_DIR = path.join(HERE, "..", "pi-tmux-mirror", "bridge");
+const BRIDGE_DIR = path.join(HERE, "..", "bridge");
 const SERVER = path.join(BRIDGE_DIR, "server.mjs");
 const SOCK = `web-ui-test-${process.pid}`;
 
@@ -150,10 +150,6 @@ function freePort() {
 }
 
 const tmux = (bin, ...args) => execFileP(bin, ["-L", SOCK, ...args], { timeout: 10000 });
-const tmuxAlive = async (bin, ...args) => {
-  try { await execFileP(bin, ["-L", SOCK, ...args], { timeout: 10000 }); return true; }
-  catch { return false; }
-};
 
 async function waitFor(fn, ms, what) {
   const t0 = Date.now();
