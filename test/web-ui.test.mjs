@@ -68,6 +68,46 @@ const BRIDGE_DIR = path.join(HERE, "..", "pi-tmux-mirror", "bridge");
 const SERVER = path.join(BRIDGE_DIR, "server.mjs");
 const SOCK = `web-ui-test-${process.pid}`;
 
+// Pane-side byte oracles (ticket 10). The test pane runs `cat | tee
+// <file>`: tee echoes to the screen like `cat` (ticket 09 untouched) AND
+// writes the pane's received stdin to <file> — the byte-exact pane-side
+// oracle. The pty's ICRNL turns CR into NL, so at the program level:
+//   enter    (CR)        -> LF  (0x0a)
+//   altenter (ESC CR)    -> ESC LF  (0x1b 0x0a)   newline between lines
+//   esc                 -> ESC  (0x1b)
+//   up   (CSI A)        -> ESC [ A  (0x1b 0x5b 0x41)
+//   down (CSI B)        -> ESC [ B  (0x1b 0x5b 0x42)
+const KEY_BYTES = {
+  enter: [0x0a],
+  esc: [0x1b],
+  up: [0x1b, 0x5b, 0x41],
+  down: [0x1b, 0x5b, 0x42],
+  altenter: [0x1b, 0x0a],
+};
+// A composer send of text joined by a newline, exactly what the page's
+// sendComposer() emits: each raw line, altenter BETWEEN lines only, one
+// final enter after the last line (no trailing newline).
+function composerSendBytes(text) {
+  const lines = text.split("\n");
+  const out = [];
+  lines.forEach((line, i) => {
+    for (const ch of line) out.push(ch.charCodeAt(0));
+    if (i < lines.length - 1) out.push(...KEY_BYTES.altenter);
+  });
+  out.push(...KEY_BYTES.enter);
+  return out;
+}
+// The pane's received stdin is the pane-side oracle, but tee holds the file
+// open and writes at its own (never-reset) offset, so the test never
+// truncates — it records the file size before a check and reads the tail
+// after (tee flushes at each newline, and every check ends in an enter).
+function paneFileOffset(paneFile) { return fs.statSync(paneFile).size; }
+function paneDelta(paneFile, from) { return Buffer.from(fs.readFileSync(paneFile)).slice(from); }
+function bytesAre(buf, expected, msg) {
+  const got = [...buf];
+  assert.deepStrictEqual(got, expected, msg + ` (got ${got.join(",")}, want ${expected.join(",")})`);
+}
+
 function freePort() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -128,7 +168,7 @@ function stream(port, token, id) {
 }
 
 // ---- browser mode: one real Chromium through the page's own scripts ----
-async function testBrowser({ pw, port, token, tokenFile, id, bin, pane }) {
+async function testBrowser({ pw, port, token, tokenFile, id, bin, pane, paneFile }) {
   const { chromium } = pw;
   const url = `http://127.0.0.1:${port}/`;
   const browser = await chromium.launch();
@@ -194,6 +234,66 @@ async function testBrowser({ pw, port, token, tokenFile, id, bin, pane }) {
     // no harness WS on the page's path).
     assert.strictEqual((await page.locator("#status").textContent()).trim(), "connected", "page reports the stream connected");
 
+    // ---- ticket 10: composer send + toolbar keys, end-to-end. The pane
+    // runs `cat | tee <paneFile>` — the round trip (browser -> bridge ->
+    // tmux pane -> screen frame -> xterm) is asserted on the rendered
+    // terminal, and the pane-side contract is asserted byte-exactly on the
+    // pane's received stdin (the tee file, read as an offset delta).
+
+    // single-line composer submit lands in the pane: the marker renders in
+    // the terminal (round trip) and the pane received `marker` + LF (raw
+    // line + final submit).
+    {
+      const marker = "WEB-T10-SINGLE-1";
+      const from = paneFileOffset(paneFile);
+      await page.fill("#composer", marker);
+      await page.press("#composer", "Enter");
+      await page.waitForFunction(
+        (m) => (document.querySelector("#term .xterm-rows")?.textContent || "").includes(m),
+        marker,
+        { timeout: 15000 },
+      );
+      const want = composerSendBytes(marker);
+      await waitFor(() => paneDelta(paneFile, from).length >= want.length, 5000, "pane received the single-line send");
+      bytesAre(paneDelta(paneFile, from), want, `single-line composer: pane received raw line + final submit`);
+    }
+
+    // multi-line composer send: each line as raw bytes, the newline key
+    // (altenter) BETWEEN lines only, the final submit key after the last
+    // line, no trailing newline — both markers render (round trip) and the
+    // pane received the byte-exact contract.
+    {
+      const line1 = "WEB-T10-L1-2";
+      const line2 = "WEB-T10-L2-3";
+      const from = paneFileOffset(paneFile);
+      await page.fill("#composer", `${line1}\n${line2}`);
+      await page.press("#composer", "Enter");
+      await page.waitForFunction(
+        (m) => {
+          const t = document.querySelector("#term .xterm-rows")?.textContent || "";
+          return t.includes(m) && t.includes("WEB-T10-L2-3");
+        },
+        line1,
+        { timeout: 15000 },
+      );
+      const want = composerSendBytes(`${line1}\n${line2}`);
+      await waitFor(() => paneDelta(paneFile, from).length >= want.length, 5000, "pane received the multi-line send");
+      bytesAre(paneDelta(paneFile, from), want, `multi-line composer: raw line, altenter between, enter after last, no trailing newline`);
+    }
+
+    // toolbar keys: each button's named key reaches the pane and acts —
+    // asserted byte-exactly on the pane's received stdin. Each key is
+    // followed by an enter so the pane's canonical line flushes the key's
+    // bytes into the tee file.
+    for (const key of ["esc", "enter", "up", "down"]) {
+      const from = paneFileOffset(paneFile);
+      await page.click(`#toolbar button[data-k="${key}"]`);
+      await page.click(`#toolbar button[data-k="enter"]`); // flush the canonical line
+      const want = [...KEY_BYTES[key], ...KEY_BYTES.enter];
+      await waitFor(() => paneDelta(paneFile, from).length >= want.length, 5000, `toolbar ${key} reached the pane`);
+      bytesAre(paneDelta(paneFile, from), want, `toolbar ${key}: pane received the named key then the flushing enter`);
+    }
+
     // ---- stored-token re-login: a new page in the same context skips
     // /auth — init() verifies the stored token against the bridge and
     // goes straight to the app.
@@ -228,7 +328,7 @@ async function testBrowser({ pw, port, token, tokenFile, id, bin, pane }) {
 // ---- HTTP mode: the page's own endpoints, with the token the page would
 // hold (the /auth token from the throwaway file — the same value /auth
 // hands the browser). ----
-async function testHttp({ port, token, id, bin, pane }) {
+async function testHttp({ port, token, id, bin, pane, paneFile }) {
   // ---- login: the /auth flow the login screen drives (same shape as the
   // page's doLogin(): POST {password} → {token})
   const authBad = await httpJson(port, "POST", "/auth", { password: "definitely-wrong" });
@@ -269,6 +369,54 @@ async function testHttp({ port, token, id, bin, pane }) {
   const cap = (await tmux(bin, "capture-pane", "-p", "-t", pane)).stdout;
   const capMax = Math.max(0, ...cap.replace(/\n+$/, "").split("\n").map((l) => l.length));
   assert(capMax <= 50, `capture-pane caps at the pane's 50 cols, got max line ${capMax}`);
+
+  // ---- ticket 10 (HTTP mode): the SAME composer send + toolbar keys the
+  // browser drives, through the page's own stream seam (s.w — the same
+  // full-duplex WS the page uses for both screen frames and input),
+  // sending exactly sendComposer()'s frames. The pane-side contract is
+  // asserted byte-exactly on the pane's received stdin (the tee file).
+  const keyFrame = (key) => s.w.send(new TextEncoder().encode(JSON.stringify({ type: "key", key })));
+
+  // single-line composer submit: text frame + final enter.
+  {
+    const marker = "WEB-T10-SINGLE-1";
+    const from = paneFileOffset(paneFile);
+    s.w.send(marker); // raw text frame (typed line)
+    keyFrame("enter"); // final submit
+    assert(await waitFor(() => s.text().includes(marker), 5000, "live screen frame"), "single-line: marker arrives in a screen frame");
+    const want = composerSendBytes(marker);
+    await waitFor(() => paneDelta(paneFile, from).length >= want.length, 5000, "pane received the single-line send");
+    bytesAre(paneDelta(paneFile, from), want, `single-line composer: pane received raw line + final submit`);
+  }
+
+  // multi-line composer send: raw line, altenter BETWEEN lines, enter after
+  // the last line, no trailing newline.
+  {
+    const line1 = "WEB-T10-L1-2";
+    const line2 = "WEB-T10-L2-3";
+    const from = paneFileOffset(paneFile);
+    s.w.send(line1);
+    keyFrame("altenter");
+    s.w.send(line2);
+    keyFrame("enter");
+    assert(await waitFor(() => s.text().includes(line1) && s.text().includes(line2), 5000, "live screen frame"), "multi-line: both markers arrive in screen frames");
+    const want = composerSendBytes(`${line1}\n${line2}`);
+    await waitFor(() => paneDelta(paneFile, from).length >= want.length, 5000, "pane received the multi-line send");
+    bytesAre(paneDelta(paneFile, from), want, `multi-line composer: raw line, altenter between, enter after last, no trailing newline`);
+  }
+
+  // toolbar keys: each named key reaches the pane and acts — byte-exactly
+  // on the pane's received stdin (each followed by an enter so the pane's
+  // canonical line flushes the key's bytes).
+  for (const key of ["esc", "enter", "up", "down"]) {
+    const from = paneFileOffset(paneFile);
+    keyFrame(key);
+    keyFrame("enter"); // flush the canonical line
+    const want = [...KEY_BYTES[key], ...KEY_BYTES.enter];
+    await waitFor(() => paneDelta(paneFile, from).length >= want.length, 5000, `toolbar ${key} reached the pane`);
+    bytesAre(paneDelta(paneFile, from), want, `toolbar ${key}: pane received the named key then the flushing enter`);
+  }
+
   s.w.close();
 
   // ---- rejected token: a stored token that is no longer valid is
@@ -315,9 +463,11 @@ try {
   console.error(`[test] web-ui bridge on :${port}`);
 
   // One real tmux pane, phone-shaped (50x100 — the phone mirror default)
-  // running `cat`: everything it echoes is the live screen the capture
-  // loop frames out.
-  await tmux(bin, "new-session", "-d", "-s", "webtest", "-x", "50", "-y", "100", "cat");
+  // running `cat | tee <paneFile>`: tee echoes to the live screen the
+  // capture loop frames out (ticket 09) AND writes the pane's received
+  // stdin to <paneFile> — the byte-exact pane-side oracle for ticket 10.
+  const paneFile = path.join(os.tmpdir(), `mirror-web-ui-pane-${process.pid}`);
+  await tmux(bin, "new-session", "-d", "-s", "webtest", "-x", "50", "-y", "100", `cat | tee ${paneFile}`);
   const pane = (await tmux(bin, "list-panes", "-t", "webtest", "-F", "#{pane_id}")).stdout.trim();
   const id = `pi:${pane}`;
   const socketPath = `/tmp/tmux-${process.getuid()}/${SOCK}`;
@@ -326,16 +476,16 @@ try {
   });
   assert.strictEqual(reg.status, 200, "test pane registration");
 
-  const ctx = { port, token, tokenFile, id, bin, pane };
+  const ctx = { port, token, tokenFile, id, bin, pane, paneFile };
   const pw = loadPlaywright();
   if (pw) await testBrowser({ pw, ...ctx });
   else await testHttp(ctx);
 } catch (e) {
   console.error(`FAIL: ${e.message}`);
-  process.exit(1);
+  process.exitCode = 1; // set the code, don't exit — the finally must clean up
 } finally {
   try { bridgeProc?.kill(); } catch {}
   try { await execFileP("tmux", ["-L", SOCK, "kill-server"], { timeout: 5000 }); } catch {}
   try { fs.unlinkSync(tokenFile); } catch {}
-  process.exit(0);
+  process.exit(process.exitCode ?? 0);
 }
