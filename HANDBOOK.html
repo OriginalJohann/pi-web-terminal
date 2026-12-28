@@ -432,11 +432,17 @@ npm install        # installs: ws</code></pre></li>
           <code>{"historyLimit": 20000, "logging": true}</code>; absent file/keys fall back
           to those defaults.</li>
       <li><code>scratchpad/</code> holds throwaway test scripts (not part of the product).</li>
-      <li><code>cd pi-tmux-mirror &amp;&amp; npm test</code> — integration suite (real
-          tmux, isolated socket, random port; covers registration, input roundtrip,
-          close-kills-pane, dead-session sweep). The test lives in the workspace-root
-          <code>test/</code> dir, <strong>outside</strong> the extension package and the
-          deployed <code>bridge/</code> copy — it's a dev artifact, never shipped to
+      <li><code>cd pi-tmux-mirror &amp;&amp; npm run check</code> — the one documented gate
+          (typecheck, then lint, then the test suite): real tmux on an isolated socket,
+          random port; covers registration, input roundtrip, close-kills-pane,
+          dead-session sweep — and drives the <strong>extension itself</strong> (a fake-pi
+          fixture loads the real factory): the full extension lifecycle contract —
+          bridge-restart survival, rename survival, <code>/new</code> single-entry,
+          <code>quit</code> deregistration, <code>/mirror-start</code>/<code>/mirror-stop</code>
+          share toggle. <strong>No manual checks are required before shipping extension
+          changes — the suite is the recorded check.</strong> The tests live in the
+          workspace-root <code>test/</code> dir, <strong>outside</strong> the extension package
+          and the deployed <code>bridge/</code> copy — a dev artifact, never shipped to
           <code>~/.pi/agent/extensions/</code> or <code>~/.pi/mirror/bridge/</code>.</li>
       <li>Spec-driven development: specs live in the home repo&apos;s <code>.scratch/</code> lane; domain language in <code>GLOSSARY.md</code>; decisions in <code>docs/adr/</code>. Plan/history: <code>plans/</code>.</li>
     </ul>

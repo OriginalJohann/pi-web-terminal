@@ -1,4 +1,4 @@
-// Extension checks I (ticket 07): three of the five manual extension checks,
+// Extension checks (tickets 07 + 08): all five manual extension checks,
 // automated. The FAKE-PI fixture loads the REAL extension factory and drives
 // it against a REAL bridge on a real tmux socket — the same seam the
 // extension uses in production:
@@ -26,6 +26,18 @@
 // seed a fresh registry takes `shared` from the body (always false), so the
 // survival would not hold even in production.
 //
+// Ticket 08 adds the remaining two checks:
+//   4. /new single-entry — session_shutdown(reason "new") + session_start in
+//      the SAME process/pane (a /new session swap): the phone list keeps
+//      exactly ONE entry, correctly shared (the pane's share survives a pi
+//      session cycle — only /mirror-stop unshares), and the phone stream
+//      never gets a {type:"closed"} frame while pi kept running — the 500 ms
+//      deregister window passes without wiping the fresh registration.
+//   5. start/stop toggle — /mirror-start flips shared on, /mirror-stop off,
+//      via the explicit share path (POST = re-registration, PATCH = the
+//      flag): a re-registration alone (keep-alive POST shared:false) can
+//      never flip the flag either direction.
+//
 // The keep-alive interval (production: 60 s) is shortened via the
 // MIRROR_KEEPALIVE_MS env seam (read at session_start — the extension runs
 // in-process under the fixture, so the env IS the injection): the test never
@@ -43,8 +55,15 @@ import os from "node:os";
 import fs from "node:fs";
 import assert from "node:assert";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 
 const execFileP = promisify(execFile);
+
+// The test file lives outside the package, so a bare "ws" wouldn't resolve
+// from it — resolve the package's dependency rooted at the package (same
+// import path as bridge.test.mjs).
+const requirePkgRoot = createRequire(new URL("../pi-tmux-mirror/index.ts", import.meta.url));
+const WebSocket = requirePkgRoot("ws");
 const SERVER = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "pi-tmux-mirror", "bridge", "server.mjs");
 
 function freePort() {
@@ -74,6 +93,29 @@ async function until(fn, ms, what) {
     if (Date.now() - t0 > ms) throw new Error("timeout: " + what);
     await new Promise((r) => setTimeout(r, 50));
   }
+}
+
+// A phone-side stream client for one session: records the close reason and
+// any {type:"closed"} frame ("session ended" on the phone). Screen/size
+// frames are not JSON control frames — a parse failure is not an error.
+function openStream(port, token, sessionId) {
+  return new Promise((resolve, reject) => {
+    const closed = { code: null, reason: null, sawClosed: false };
+    const w = new WebSocket(`ws://127.0.0.1:${port}/stream?token=${token}&session=${encodeURIComponent(sessionId)}`);
+    w.on("open", () => resolve({ ws: w, closed }));
+    w.on("close", (code, reason) => {
+      closed.code = code;
+      closed.reason = Buffer.isBuffer(reason) ? reason.toString() : reason;
+    });
+    w.on("message", (data) => {
+      try {
+        const m = JSON.parse(data.toString());
+        if (m.type === "closed") { closed.sawClosed = true; closed.reason = m.reason; }
+      } catch { /* screen/scrollback frame — not a control frame */ }
+    });
+    w.on("error", (e) => reject(new Error(`ws: ${e.message}`)));
+    setTimeout(() => reject(new Error("ws open timeout")), 5000);
+  });
 }
 
 async function startBridge(port, env) {
@@ -214,17 +256,74 @@ async function main() {
   await fake.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx);
   await until(async () => (await get()).status === 404, 5000, "quit deregistration (DELETE after 500 ms)");
 
+  // ---- check 4: /new single-entry (ticket 08) ------------------------------
+  // The registration is gone (quit above), but the pane is alive (it runs
+  // `cat`) and its share was recorded by the /mirror-start PATCH: only an
+  // explicit /mirror-stop unshares a pane, never a pi session cycle — so the
+  // re-registration below must come back SHARED. The /new session swap in
+  // the SAME process/pane is session_shutdown("new") followed by
+  // session_start (new session file, same pane — $TMUX_PANE never changes
+  // in-process).
+  const newSessionFile = path.join(os.tmpdir(), `extchecks-session-new-${process.pid}.jsonl`);
+  fs.writeFileSync(newSessionFile, "{}\n");
+  const newCtx = makeContext({ cwd: process.cwd(), sessionFile: newSessionFile });
+  await fake.emit("session_shutdown", { type: "session_shutdown", reason: "new" }, ctx);
+  await fake.emit("session_start", { type: "session_start", reason: "new" }, newCtx);
+  await until(async () => (await get()).status === 200, 10000, "/new re-registration on the real bridge");
+  // The phone list = GET /sessions (token-gated, shared-only): EXACTLY ONE
+  // entry, this pane, shared (inherited — /new never unshares).
+  const list = (await fetch(`http://127.0.0.1:${port}/sessions?token=${token}`).then((r) => r.json()));
+  assert.strictEqual(list.sessions.length, 1, "the phone list keeps exactly ONE entry after /new");
+  assert.strictEqual(list.sessions[0].id, id, "the single entry is this pane");
+  assert.strictEqual(list.sessions[0].shared, true, "/new keeps the pane correctly shared (share survives the pi session cycle)");
+  // The phone stream must NOT say "session ended": a real phone client sits
+  // on the session through the whole cycle.
+  const stream = await openStream(port, token, id);
+  // 1500 ms >> the 500 ms deregister window: a stray DELETE scheduled by the
+  // non-quit shutdown would have landed AFTER the fresh re-registration and
+  // wiped it (404) — the guard holds.
+  await new Promise((r) => setTimeout(r, 1500));
+  const afterNew = await get();
+  assert.strictEqual(afterNew.status, 200, "/new re-registration survives the deregister window");
+  assert.strictEqual(afterNew.json.shared, true, "still correctly shared after the deregister window");
+  assert.strictEqual(afterNew.json.sessionFile, newSessionFile, "the /new session file is what the fresh registration carries");
+  assert.strictEqual(stream.closed.sawClosed, false, "no {type:\"closed\"} frame — the UI never shows \"session ended\"");
+  assert.strictEqual(stream.closed.code, null, "the phone stream stays open through /new");
+  stream.ws.close();
+
+  // ---- check 5: start/stop toggle (ticket 08) ------------------------------
+  // The explicit share path: /mirror-start and /mirror-stop each do
+  // POST (re-registration — self-healing) + PATCH (the flag). The PATCH is
+  // what changes `shared` on an existing registration; a re-registration
+  // alone (the keep-alive POST shared:false) can never flip it either way.
+  await fake.invoke("mirror-start", "", newCtx);
+  await until(async () => (await get()).json.shared === true, 5000, "/mirror-start flips shared:true");
+  let list2 = (await fetch(`http://127.0.0.1:${port}/sessions?token=${token}`).then((r) => r.json()));
+  assert.strictEqual(list2.sessions.length, 1, "shared: exactly one entry in the phone list");
+  // The stop side, asserted from the phone side: shared-only list is EMPTY.
+  await fake.invoke("mirror-stop", "", newCtx);
+  await until(async () => (await get()).json.shared === false, 5000, "/mirror-stop flips shared:false");
+  list2 = (await fetch(`http://127.0.0.1:${port}/sessions?token=${token}`).then((r) => r.json()));
+  assert.strictEqual(list2.sessions.length, 0, "unshared: the phone list is empty (shared-only)");
+  // And the toggle is live both ways: start again (the pane's recorded share
+  // was false after the stop — an inherited-share regression would flip it
+  // back to true on this re-registration... the flag is PATCH-owned).
+  await fake.invoke("mirror-start", "", newCtx);
+  await until(async () => (await get()).json.shared === true, 5000, "/mirror-start flips shared:true again (toggle)");
+
   // ---- teardown ------------------------------------------------------------
   bridge.kill("SIGTERM");
   await new Promise((r) => bridge.on("exit", r));
   try { await tmux("kill-server"); } catch {}
-  for (const f of [tokenFile, sessionFile]) try { fs.rmSync(f, { force: true }); } catch {}
+  for (const f of [tokenFile, sessionFile, newSessionFile]) try { fs.rmSync(f, { force: true }); } catch {}
   try { fs.rmSync(throwHome, { recursive: true, force: true }); } catch {}
   for (const k of ["MIRROR_PORT", "TMUX", "TMUX_PANE", "MIRROR_KEEPALIVE_MS"]) delete process.env[k];
 
   console.log("[extension-checks] ok — rename survives the keep-alive re-POSTs");
   console.log("[extension-checks] ok — shared flag survives the bridge restart + keep-alive re-POSTs; name stable under re-POSTs");
   console.log("[extension-checks] ok — quit deregisters; non-quit (reload) does not");
+  console.log("[extension-checks] ok — /new: one list entry, correctly shared, no \"session ended\" (deregister guard holds)");
+  console.log("[extension-checks] ok — /mirror-start → shared on, /mirror-stop → off (explicit share path, toggle both ways)");
 }
 
 main().catch((e) => {
