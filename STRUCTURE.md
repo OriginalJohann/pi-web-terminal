@@ -5,23 +5,29 @@ Workspace: `pi-web-terminal` — a `pi` extension + local bridge + mobile web UI
 ```
 pi-web-terminal/
 ├── AGENTS.md                     # agent workflow rules (read before any task)
-├── INSTRUCTIONS.md               # product requirements (user-authored)
 ├── STRUCTURE.md                  # this file
 ├── README.md                     # project overview (setup/commands/testing → HANDBOOK.html)
 ├── HANDBOOK.html                 # User Handbook (setup, commands, testing)
-├── plans/                        # one file per task, timestamped snake_case (AGENTS rule)
-├── resources/
-│   └── architecture.md           # architecture & protocol notes
+├── GLOSSARY.md                   # domain language (mirror, phone mirror, handover, keep-alive, …)
+├── docs/
+│   └── adr/
+│       └── 0001-typecheck-lint-gate.md   # "no build step" refined: verification gate, not build output
+├── plans/                        # one file per task, timestamped snake_case (AGENTS rule) — historical record only
+├── .scratch/                     # local issue-tracker lane (git-ignored)
+│   └── pi-web-terminal-fully-automated/  # spec.md + issues/ for the fully-automated verification & pi-install packaging effort
 ├── scratchpad/                   # temporary working files (git-ignored; deleted after confirmed commits)
 ├── test/
-│   └── bridge.test.mjs           # integration test (run via `cd pi-tmux-mirror/bridge && npm test`); dev-only — kept OUTSIDE pi-tmux-mirror/ so rollout copies (cp -r package, /mirror-install) never ship it
+│   ├── bridge.test.mjs           # integration test (run via `cd pi-tmux-mirror && npm test`); dev-only — kept OUTSIDE pi-tmux-mirror/ so rollout copies (cp -r package, /mirror-install) never ship it
+│   └── handover.test.mjs         # handover module tests: drive lib/handover.mjs through its interface with injected effects + time (no tmux, no bridge, no real waits) — same run path (npm test)
 ├── .pi/remote-pi/config.json     # pi remote config (tracked, machine-local artifact)
 └── pi-tmux-mirror/               # THE extension package (pi package layout, cf. pi-blackhole)
-    ├── package.json              # name: pi-tmux-mirror, "pi": {"extensions": ["./index.ts"]}
+    ├── package.json              # name: pi-tmux-mirror, "pi": {"extensions": ["./index.ts"]}; owns scripts (start/test) and the runtime dep (ws)
     ├── mirror.json               # OPTIONAL user config (defaults if absent): {"historyLimit": 20000, "logging": true} — see Conventions
-    ├── index.ts                  # pi extension: registration, /mirror-*, auto-starts bridge (see Conventions: boot-error safety net)
+    ├── index.ts                  # pi extension: registration, /mirror-*, auto-starts bridge (see Conventions: boot-error safety net). The /mirror-phone + /mirror-tmux handovers are THIN GLUE over lib/handover.mjs (build effects, map result → messages)
+    ├── lib/                    # deep modules (plain .mjs, hand-written .d.mts for the entry's typecheck — no build step)
+    │   ├── handover.mjs        # handover state machine BEHIND a deep interface: runHandover + paneCommand; one entry point, every effect injected (spawn, poll, share, probe, capture, readLog, onEvent, time), a result out (ready/slow/died/spawn-failed/refused). The extension is the only caller.
+    │   └── handover.d.mts      # declarations for handover.mjs (tsc maps `./lib/handover.mjs` → this)
     └── bridge/                   # Node HTTP+WS bridge, small module split (dep: ws only)
-        ├── package.json          # node >=26; "test" script runs ../../test/bridge.test.mjs
         ├── nerdfont.woff2 / nerdfont-bold.woff2   # bundled Nerd Font (pi TUI glyphs, no system fonts)
         ├── server.mjs            # HTTP router + /stream WS wiring + lifecycle (listen/TLS, shutdown, startup validation). Imports the split modules below; the entry point.
         ├── auth.mjs              # shared secret (token file, mtime-cached — live changes picked up without restart) + /auth rate limiting (initAuth/currentSecret/checkAuth)
@@ -44,6 +50,7 @@ Install: `cp -r pi-tmux-mirror ~/.pi/agent/extensions/` (pi discovers the dir vi
 
 ## Conventions
 - Node ≥ 26, ESM (`.mjs`). No build step: pi (jiti) loads `index.ts` directly.
+- ONE documented check command: `cd pi-tmux-mirror && npm run check` = `npm run typecheck && npm run lint -- --deny-warnings && npm test` (tsc --noEmit strict NodeNext against the installed pi's extension types → oxlint, warnings are failures → `node ../test/bridge.test.mjs && node ../test/handover.test.mjs`). Per ADR 0001 the gate produces no build output; the entry still loads via pi's jiti. `test/` is dev-only (outside the package).
 - Bridge port `30840` (override: `MIRROR_PORT`), plain HTTP by default inside the FritzBox/WireGuard setup; optional TLS via `MIRROR_TLS_CERT`/`MIRROR_TLS_KEY`.
 - Config: `mirror.json` in the extension ROOT install dir (`~/.pi/agent/extensions/pi-tmux-mirror/mirror.json` when installed, `pi-tmux-mirror/mirror.json` in the repo) — read at extension load by `config.mjs:loadConfig`; absent/malformed file or keys → defaults. Keys: `historyLimit` (int ≥ 1, default 20000) and `logging` (bool, default true). The extension passes them to the bridge child as `MIRROR_HISTORY_LIMIT` / `MIRROR_LOGGING` env (bridge standalone: env or the same defaults). `historyLimit` is also applied to the tmux server the extension mirrors (`tmux set-option -g history-limit N`, best-effort, non-fatal) — the web UI can only show what that server's pane history retains. The web client's xterm `scrollback` follows the SAME value: the bridge substitutes the `__SCROLLBACK__` sentinel in index.html with `SCROLLBACK_LINES` when serving the page (server.mjs), so one key configures tmux memory, bridge scrollback frame AND client scrollback. Takes effect on next pi start (no hot reload).
 - Rate limiting: one shared in-memory counter per IP — 5 failed auth OR token checks within a 60 s sliding window → 30 s lockout (`/auth` answers 429, token-gated endpoints reject; a locked IP is rejected even with the right token). One success or a 60 s quiet gap resets the count. In-memory only — a bridge restart clears it. Token checks use `auth.mjs:checkToken` (timing-safe compare). Test seam: `MIRROR_AUTH_LOCK_MS` shortens the lock window; `authResetForTest()` clears the in-process table.

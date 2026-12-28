@@ -1,5 +1,6 @@
 .agents/*
 scratchpad/*
+.scratch/
 node_modules/
 pi_shell.nix
 vscode_shell.nix

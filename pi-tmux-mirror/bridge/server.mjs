@@ -434,7 +434,7 @@ function shutdown() {
   if (shutdownStarted) return;
   shutdownStarted = true;
   console.log("[bridge] shutting down");
-  for (const s of [...registry.values()]) {
+  for (const s of registry.values()) {
     stopCapture(s, true);
     for (const ws of s.clients) if (ws.readyState === WebSocket.OPEN) ws.close(1000, "bridge shutting down");
   }

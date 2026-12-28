@@ -4,7 +4,7 @@
 //
 // Loaded plain .ts via jiti — no build step, no deps beyond node builtins.
 
-import type { ExtensionAPI } from "../node_modules/@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -12,6 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findTmuxBin, tmuxExec } from "./bridge/tmux.mjs";
 import { loadConfig } from "./bridge/config.mjs";
+import { runHandover } from "./lib/handover.mjs";
 
 const BRIDGE_PORT = Number(process.env.MIRROR_PORT || 30840);
 const MIRROR_DIR = path.join(os.homedir(), ".pi", "mirror");
@@ -58,27 +59,6 @@ const MIRROR_CFG = loadConfig(EXT_DIR ?? process.cwd(), { log: (m: string) => co
 
 function bridgeBase() {
   return `http://127.0.0.1:${BRIDGE_PORT}`;
-}
-
-// Wait (poll every 500 ms, up to `ms`) until the session with the given id is
-// registered with the bridge (GET /sessions/<id> answers ok). Shared by the
-// /mirror-tmux and /mirror-phone handovers: both spawn a tmux pane whose pi
-// registers itself on session_start, and both must wait for that
-// registration before telling the user what actually happened.
-async function waitForRegistration(id: string, ms: number, onRound?: () => Promise<void>): Promise<boolean> {
-  const t0 = Date.now();
-  while (Date.now() - t0 < ms) {
-    const r = await bridgeRequest("GET", `/sessions/${encodeURIComponent(id)}`).catch(() => null);
-    if (r?.ok) return true;
-    // Optional per-round hook (liveness probe, pacing, evidence capture for
-    // /mirror-phone). A rejection aborts the wait early (e.g. pane died) and
-    // is reported as plain false — the caller then checks WHY (pane liveness,
-    // last screen, stderr log), exactly as before this helper existed.
-    if (onRound) {
-      try { await onRound(); } catch { break; }
-    }
-  }
-  return false;
 }
 
 async function bridgeRequest(method: string, p: string, body?: object): Promise<{ ok: boolean; status: number; json: any }> {
@@ -514,34 +494,43 @@ export default function (pi: ExtensionAPI) {
       if (!up) ui.notify("bridge did not start — the mirror will be down until you run /mirror-start somewhere; continuing anyway", "error");
       const name = `pi-mirror-${process.pid}`;
       const socket = tmuxSocketPath();
-      const spawnErr = await new Promise<string>((resolve) => {
-        execFile(findTmuxBin(), [...(socket ? ["-S", socket] : []), "new-session", "-d", "-s", name, "-x", "200", "-y", "50", `pi --session ${JSON.stringify(sessionFile)}`], { timeout: 10000 }, (err, _so, se) =>
-          resolve(err ? (err as any).code === "ENOENT" ? `tmux not found (tried ${findTmuxBin()}, PATH and /nix/store; set MIRROR_TMUX to override)` : se?.trim() || err.message : ""),
-        );
+      // The handover state machine lives in lib/handover.mjs (deep module —
+      // one entry point, every effect injected, a result out); this is the
+      // thin glue: build the effects, map the result to the user-visible
+      // messages. The handover test suite is the regression protection.
+      const result = await runHandover({
+        mode: "tmux",
+        sessionFile,
+        cols: 200,
+        rows: 50,
+        paneName: name,
+        socket,
+        insideTmux: false,
+        probeCallerPane: async () => true, // tmux handover runs OUTSIDE tmux (checked above)
+        spawn: (cmd, s) => spawnPane(s, name, 200, 50, cmd, `tmux not found (tried ${findTmuxBin()}, PATH and /nix/store; set MIRROR_TMUX to override)`),
+        pollRegistration: (id) => bridgeRequest("GET", `/sessions/${encodeURIComponent(id)}`).then((r: any) => r?.ok === true).catch(() => false),
+        share: async (id) => { await bridgeRequest("PATCH", `/sessions/${encodeURIComponent(id)}`, { shared: true }).catch(() => {}); },
+        probePane: async () => true, // tmux mode: no liveness tracking (this pi exits after)
+        captureLastScreen: async () => "",
+        readLog: async () => "",
+        onEvent: () => {}, // tmux mode never emits (no background share)
+        onSpawned: () => { void applyHistoryLimit(socket); }, // this server now owns the mirrored pane
       });
-      if (spawnErr) { ui.notify(`tmux spawn failed: ${spawnErr}`, "error"); return; }
-      void applyHistoryLimit(socket); // this server now owns the mirrored pane
-      const newPane = (await tmuxExec({ tmuxSocket: socket }, ["list-panes", "-t", name, "-F", "#{pane_id}"]).catch(() => "")).trim().split("\n")[0] || "";
-      // Did the forked pi register with the bridge? The handover message must
-      // reflect that: if it never registered (slow start or crash), the phone
-      // list stays empty — telling the user "complete" would be a lie.
-      let registered = false;
-      if (newPane) {
-        const newId = `pi:${newPane}`;
-        const share = () => bridgeRequest("PATCH", `/sessions/${encodeURIComponent(newId)}`, { shared: true }).catch(() => {});
-        if (await waitForRegistration(newId, 25000)) { await share(); registered = true; } // share exactly once: on discovery
-      }
-      if (!newPane) {
+      if (result.status === "spawn-failed" && result.error !== "no pane") {
+        ui.notify(`tmux spawn failed: ${result.error}`, "error");
+        return; // the spawn never happened — this pi keeps running
+      } else if (result.status === "spawn-failed") {
+        // pane-less session: the handover is over either way — still exit.
         ui.notify(
           `Handover FAILED — tmux session "${name}" was created but no pane was found (the forked pi likely crashed at startup).\nThe session is safe in tmux; attach to inspect: ${findTmuxBin()} attach -t ${name}`,
           "error",
         );
-      } else if (registered) {
+      } else if (result.status === "ready") {
         ui.notify(
           `Handover complete — tmux session "${name}" runs in the background (survives this terminal).\nOpen ${lanUrl()} in any browser or on your phone to see it.\nThis pi now exits; the session is safe in tmux.\nAttach later with: ${findTmuxBin()} attach -t ${name}`,
           "success",
         );
-      } else {
+      } else { // slow
         ui.notify(
           `Handover in progress — tmux session "${name}" runs in the background (survives this terminal).\nThis pi now exits; the session is safe in tmux.\nThe mirror will pick it up once the forked pi registers (may take a while).\nAttach to check on it: ${findTmuxBin()} attach -t ${name}`,
           "info",
@@ -551,6 +540,24 @@ export default function (pi: ExtensionAPI) {
       ctx.shutdown();
     },
   });
+
+  // spawnPane: the spawn effect shared by both handovers — run the tmux
+  // new-session, then resolve the pane id. `notFound` is the mode-specific
+  // "tmux not found" diagnostic (the messages must stay user-visible-stable).
+  async function spawnPane(socket: string | null, name: string, cols: number, rows: number, cmd: string, notFound: string): Promise<string> {
+    const err = await new Promise<string>((resolve) => {
+      execFile(
+        findTmuxBin(),
+        [...(socket ? ["-S", socket] : []), "new-session", "-d", "-s", name, "-x", String(cols), "-y", String(rows), cmd],
+        { timeout: 10000 },
+        (e, _so, se) => resolve(e ? ((e as any).code === "ENOENT" ? notFound : se?.trim() || e.message) : ""),
+      );
+    });
+    if (err) throw new Error(err);
+    const paneId = (await tmuxExec({ tmuxSocket: socket }, ["list-panes", "-t", name, "-F", "#{pane_id}"]).catch(() => "")).trim().split("\n")[0] || "";
+    if (!paneId) throw new Error("no pane");
+    return paneId;
+  }
 
   // ---- /mirror-phone [WxH] ----------------------------------------------
   // C1: a dedicated phone-sized mirror — pi FORKED from this session in a phone-shaped tmux
@@ -567,19 +574,6 @@ export default function (pi: ExtensionAPI) {
       let cols = 50, rows = 100;
       const m = rest.match(/^(\d{1,3})\s*[x×]\s*(\d{1,3})$/i);
       if (m) { cols = Number(m[1]); rows = Number(m[2]); }
-      // Works from a normal (non-tmux) terminal too: it spawns a fresh tmux session
-      // running pi forked from this session's file — no hand-over, nothing to attach.
-      // BUT a stale $TMUX env (shell from a dead attach) would make us "inside tmux"
-      // against a ghost server: the spawn would auto-start a throwaway server the
-      // user can't see — exactly the "spawned but nothing opens" failure. Probe first.
-      if (inTmux() && !(await tmuxPaneAlive(tmuxSocketPath(), paneTarget()))) {
-        ui.notify(
-          `mirror-phone: your $TMUX points at a tmux pane that no longer exists (stale env from an earlier attach — the tmux server is gone).\n` +
-          `Re-run this in a LIVE tmux pane, or from a plain terminal (then I'll start a fresh tmux session for the phone).`,
-          "error",
-        );
-        return;
-      }
       const up = await ensureBridge(ctx.cwd);
       if (!up) { ui.notify(`/mirror-phone: bridge could not be started — see ${BRIDGE_LOG}`, "error"); return; }
       const name = `pi-phone-${process.pid}-${Date.now() % 100000}`;
@@ -592,7 +586,7 @@ export default function (pi: ExtensionAPI) {
       // orphaned session path — the backing file was never written / got cleaned up). Forking
       // that makes the pane's pi die instantly with "Cannot fork: source session file is
       // empty or invalid". Verify before forking; otherwise fall back to a fresh pi.
-      let sessionFile: string | null | undefined = ctx.sessionManager?.getSessionFile?.() ?? null;
+      let sessionFile: string | null = ctx.sessionManager?.getSessionFile?.() ?? null;
       let forkSkipped = false;
       if (sessionFile) {
         try {
@@ -604,83 +598,79 @@ export default function (pi: ExtensionAPI) {
       // is useless ("<no capture>"), but the crash lands here — one-shot diagnosis instead of guessing.
       // tmux already runs the pane command via a shell, so the redirect is applied by that shell.
       const paneLog = path.join(os.tmpdir(), `mirror-phone-${name}.log`);
-      const cmd = `pi ${sessionFile ? `--fork ${JSON.stringify(sessionFile)}` : ""} 2>>${JSON.stringify(paneLog)}`;
+      const paneIdRef: { id: string } = { id: "" }; // the pane id lands here when spawn resolves
       try { fs.writeFileSync(paneLog, `mirror-phone pane log for ${name}; session=${sessionFile ?? "(fresh)"}\n`); } catch {}
-      const spawnErr = await new Promise<string>((resolve) => {
-        execFile(
-          findTmuxBin(),
-          [...(socket ? ["-S", socket] : []), "new-session", "-d", "-s", name, "-x", String(cols), "-y", String(rows), cmd],
-          { timeout: 10000 },
-          (err, _so, se) => resolve(err ? ((err as any).code === "ENOENT"
-            ? `tmux not found (set MIRROR_TMUX to the tmux binary)`
-            : se?.trim() || err.message) : ""),
-        );
-      });
-      if (spawnErr) { ui.notify(`/mirror-phone: tmux spawn failed: ${spawnErr}`, "error"); return; }
-      void applyHistoryLimit(socket); // this server now owns the mirrored pane
-      const newPane = (await tmuxExec({ tmuxSocket: socket }, ["list-panes", "-t", name, "-F", "#{pane_id}"]).catch(() => "")).trim().split("\n")[0] || "";
-      if (!newPane) { ui.notify(`/mirror-phone: session "${name}" has no pane (tmux error?)`, "error"); return; }
-      const newId = `pi:${newPane}`;
-      const share = () => bridgeRequest("PATCH", `/sessions/${encodeURIComponent(newId)}`, { shared: true }).catch(() => {});
-      // Wait for the pane's pi to register, but distinguish the two failure shapes:
-      //  - pane DIED while waiting  -> say so, with the pane's last screen as evidence;
-      //  - pane alive, not registered yet -> pi is slow (big forked session / model busy);
-      //    keep waiting in the background (this pi stays alive) and share on discovery.
-      // Pane liveness: the SAME probe as tmuxPaneAlive (one implementation,
-      // not a closure copy — audit T4). The pane can die between rounds
-      // (pi crash / user kill); waiting forever for a dead pane would lie.
-      let registered = false;
-      let lastScreen = "";
-      // waitForRegistration probes the bridge each round; the pane liveness +
-      // last-screen capture happen between rounds (stop early if the pane
-      // died — the 60 s budget is the outer limit in both directions).
-      if (await waitForRegistration(newId, 60000, async () => {
-        if (!(await tmuxPaneAlive(socket, newPane))) throw new Error("pane died"); // break out of the wait
-        lastScreen = (await tmuxExec({ tmuxSocket: socket }, ["capture-pane", "-p", "-t", newPane]).catch(() => "")).trim();
-        await new Promise((r) => setTimeout(r, 500)); // pace the rounds like before (500 ms)
-      })) {
-        registered = true;
-        await share(); // share exactly once: on discovery
-      }
-      if (!registered) {
-        if (!(await tmuxPaneAlive(socket, newPane))) {
-          // pane is gone — show its last screen we captured (a dead pane can't be captured)
-          // plus the captured stderr (a dead TTY screen is useless; the crash lands in the log)
-          let logTail = "";
-          try { logTail = fs.readFileSync(paneLog, "utf8").trim().slice(-600); } catch {}
-          ui.notify(`/mirror-phone: the phone pane "${name}" died during startup.\nLast screen:\n${lastScreen || "<no capture>"}\nstderr:\n${logTail || "<empty>"}\nfull log: ${paneLog}\nRe-run /mirror-phone to try again.`, "error");
-          return;
-        }
-        // pane alive but not registered yet — keep waiting in the background, share on discovery
-        const bg = setInterval(async () => {
-          const r = await bridgeRequest("GET", `/sessions/${encodeURIComponent(newId)}`).catch(() => null);
-          if (r?.ok) {
-            await share();
-            clearInterval(bg);
+      // The handover state machine lives in lib/handover.mjs (deep module —
+      // one entry point, every effect injected, a result out); this is the
+      // thin glue: build the effects, map the result to the user-visible
+      // messages. The handover test suite is the regression protection.
+      const result = await runHandover({
+        mode: "phone",
+        sessionFile,
+        cols,
+        rows,
+        paneName: name,
+        socket,
+        paneLog,
+        insideTmux: inTmux(),
+        probeCallerPane: () => tmuxPaneAlive(socket, paneTarget()),
+        spawn: (cmd, s) => spawnPane(s, name, cols, rows, cmd, "tmux not found (set MIRROR_TMUX to the tmux binary)").then((id) => { paneIdRef.id = id; return id; }),
+        pollRegistration: (id) => bridgeRequest("GET", `/sessions/${encodeURIComponent(id)}`).then((r: any) => r?.ok === true).catch(() => false),
+        share: async (id) => { await bridgeRequest("PATCH", `/sessions/${encodeURIComponent(id)}`, { shared: true }).catch(() => {}); },
+        probePane: () => tmuxPaneAlive(socket, paneIdRef.id),
+        captureLastScreen: async (paneId) => (await tmuxExec({ tmuxSocket: socket }, ["capture-pane", "-p", "-t", paneId]).catch(() => "")).trim(),
+        readLog: async (p) => fs.readFileSync(p, "utf8"),
+        onEvent: (event, detail) => {
+          if (event === "late-ready") {
             ui.notify(`Phone mirror ready (late registration) — open ${lanUrl()} on your phone.\nAttach: ${findTmuxBin()} attach -t ${name}\nStop: /mirror-phone-stop`, "success");
-          } else if (!(await tmuxPaneAlive(socket, newPane))) {
-            clearInterval(bg);
-            let logTail = "";
-            try { logTail = fs.readFileSync(paneLog, "utf8").trim().slice(-400); } catch {}
-            ui.notify(`/mirror-phone: pane "${name}" died while waiting for registration.\nstderr: ${logTail || "<empty>"} (full log: ${paneLog}) — re-run /mirror-phone`, "error");
+          } else {
+            ui.notify(`/mirror-phone: pane "${detail.paneName}" died while waiting for registration.\nstderr: ${detail.logTail || "<empty>"} (full log: ${paneLog}) — re-run /mirror-phone`, "error");
           }
-        }, 1000);
-        bg.unref?.();
+        },
+        onSpawned: () => { void applyHistoryLimit(socket); }, // this server now owns the mirrored pane
+      });
+      if (result.status === "refused") {
+        // Stale-env guard (lives in the module, not here): the pane env points
+        // at a tmux server that is gone. Spawning would auto-start a throwaway
+        // "ghost" server the user can't see — refuse; re-run is the fix.
+        ui.notify(
+          `mirror-phone: your $TMUX points at a tmux pane that no longer exists (stale env from an earlier attach — the tmux server is gone).\n` +
+          `Re-run this in a LIVE tmux pane, or from a plain terminal (then I'll start a fresh tmux session for the phone).`,
+          "error",
+        );
+        return;
+      }
+      if (result.status === "spawn-failed") {
+        ui.notify(result.error === "no pane"
+          ? `/mirror-phone: session "${name}" has no pane (tmux error?)`
+          : `/mirror-phone: tmux spawn failed: ${result.error}`,
+          "error");
+        return;
+      }
+      if (result.status === "died") {
+        ui.notify(`/mirror-phone: the phone pane "${name}" died during startup.\nLast screen:\n${result.evidence.lastScreen || "<no capture>"}\nstderr:\n${result.evidence.logTail || "<empty>"}\nfull log: ${result.evidence.paneLog}\nRe-run /mirror-phone to try again.`, "error");
+        return;
+      }
+      if (result.status === "slow") {
+        // pane alive but not registered yet — the background share lives in the
+        // module (share exactly once, on discovery; late death re-notified).
         ui.notify(`mirror-phone: "${name}" is starting (slow) — it will appear on ${lanUrl()} when pi registers. You can wait.`, "info");
       }
       if (!sessionFile) {
-        const msg = forkSkipped
+        // The pane runs a fresh pi either way; the flag says WHY (messaging
+        // honesty: it will NOT contain this conversation in both cases).
+        ui.notify(forkSkipped
           ? "/mirror-phone: your session file was gone/empty (resumed pi holding an orphaned session path) — started a fresh pi in the phone pane instead of forking. Note: the phone pane will NOT contain this conversation."
-          : "/mirror-phone: no session file to fork (ephemeral?) — the phone pane started a fresh pi";
-        ui.notify(msg, "info");
+          : "/mirror-phone: no session file to fork (ephemeral?) — the phone pane started a fresh pi",
+          "info");
       }
       // Only claim "ready" when we actually saw the registration; the slow case already
       // told the user it's starting and will re-notify when the background share lands.
-      if (registered) {
+      if (result.status === "ready") {
         try { fs.unlinkSync(paneLog); } catch {} // pane works — nothing to keep from the log
         ui.notify(
-          // forkSkipped (orphan/empty session file) means the pane runs a FRESH pi even
-          // though sessionFile was set — the old ternary would have lied "forked from".
+          // forkSkipped means the pane runs a FRESH pi even though sessionFile was
+          // set — the "forked from" wording would lie.
           `Phone mirror ready — tmux session "${name}" (${cols}x${rows}) runs pi ${forkSkipped ? "(fresh — your session file was gone/empty)" : sessionFile ? `forked from ${sessionFile}` : "(fresh)"} for your phone.\n` +
           `Open ${lanUrl()} on your phone; the font auto-fits the width (no horizontal scroll).\n` +
           `Attach on this machine: ${findTmuxBin()} attach -t ${name}\n` +
@@ -755,7 +745,7 @@ export default function (pi: ExtensionAPI) {
       const newName = (args || "").trim();
       if (!newName) { ui.notify("usage: /mirror-name <display name>", "error"); return; }
       const r = await bridgeRequest("PATCH", `/sessions/${encodeURIComponent(regId()!)}`, { name: newName });
-      if (r.ok) ui.notify(`mirror: session renamed to \"${newName}\"`, "info");
+      if (r.ok) ui.notify(`mirror: session renamed to "${newName}"`, "info");
       else ui.notify("mirror: rename failed (bridge down or session not registered)", "error");
     },
   });

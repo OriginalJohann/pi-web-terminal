@@ -10,5 +10,5 @@ export function matchCommands(list, token) {
 export function buildCompletion(cmd) {
   // "/name" + trailing space only when the hint marks an OPTIONAL arg
   // ([...]) — a required (<...>) arg gets no space: the user types it next.
-  return "/" + cmd.name + (cmd.argumentHint && /^\[/.test(cmd.argumentHint) ? " " : "");
+  return "/" + cmd.name + (cmd.argumentHint && cmd.argumentHint.startsWith("[") ? " " : "");
 }

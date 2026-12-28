@@ -145,7 +145,7 @@ export function startCapture(s) {
         }
       }
       if (frame) broadcast(s, frame);
-    } catch (e) {
+    } catch {
       // capture failed: confirm the PANE is actually gone before tearing down
       // the stream — a transient failure (5 s exec timeout under load, brief
       // tmux-server hiccup) would otherwise show "tmux session ended" on the
@@ -418,7 +418,7 @@ export async function seedFromTmux(tmuxSocket = null, prefix = "pi-phone-") {
 // process alive); server.mjs starts it on boot.
 export function startLivenessSweep(reg, tmux) {
   return setInterval(async () => {
-    for (const s of [...reg.values()]) {
+    for (const s of reg.values()) {
       try {
         await tmux(s, ["has-session", "-t", s.tmuxTarget]);
       } catch {

@@ -17,5 +17,24 @@
     "extensions": [
       "./index.ts"
     ]
+  },
+  "scripts": {
+    "start": "node bridge/server.mjs",
+    "lint": "oxlint",
+    "typecheck": "tsc --noEmit",
+    "test": "node ../test/bridge.test.mjs && node ../test/handover.test.mjs",
+    "check": "npm run typecheck && npm run lint -- --deny-warnings && npm test"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@types/node": "^24.19.2",
+    "oxlint": "1.98.0",
+    "typescript": "^7.0.0"
   }
 }

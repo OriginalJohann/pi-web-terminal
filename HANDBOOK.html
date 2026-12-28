@@ -402,9 +402,8 @@ pi</code></pre></li>
           this machine, that's it.</li>
       <li><strong>Install the bridge's one dependency</strong> (already done in this working
           copy; needed for a fresh clone):
-<pre><code>cd bridge
-npm install        # installs: ws
-cd ..</code></pre></li>
+<pre><code>cd pi-tmux-mirror
+npm install        # installs: ws</code></pre></li>
       <li><strong>Install the extension</strong> (same as Nix, step 3):
           <code>cp -r pi-tmux-mirror ~/.pi/agent/extensions/</code>. The bridge lives inside
           the package (<code>pi-tmux-mirror/bridge/</code>, incl.
@@ -433,13 +432,13 @@ cd ..</code></pre></li>
           <code>{"historyLimit": 20000, "logging": true}</code>; absent file/keys fall back
           to those defaults.</li>
       <li><code>scratchpad/</code> holds throwaway test scripts (not part of the product).</li>
-      <li><code>cd pi-tmux-mirror/bridge &amp;&amp; npm test</code> — integration suite (real
+      <li><code>cd pi-tmux-mirror &amp;&amp; npm test</code> — integration suite (real
           tmux, isolated socket, random port; covers registration, input roundtrip,
           close-kills-pane, dead-session sweep). The test lives in the workspace-root
           <code>test/</code> dir, <strong>outside</strong> the extension package and the
           deployed <code>bridge/</code> copy — it's a dev artifact, never shipped to
           <code>~/.pi/agent/extensions/</code> or <code>~/.pi/mirror/bridge/</code>.</li>
-      <li>Design doc: <code>resources/architecture.md</code>. Plan/history: <code>plans/</code>.</li>
+      <li>Spec-driven development: specs live in the home repo&apos;s <code>.scratch/</code> lane; domain language in <code>GLOSSARY.md</code>; decisions in <code>docs/adr/</code>. Plan/history: <code>plans/</code>.</li>
     </ul>
   </section>
 
