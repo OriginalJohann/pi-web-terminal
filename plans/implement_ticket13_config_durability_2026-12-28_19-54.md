@@ -39,7 +39,7 @@ once on first load (then ignored), so upgrading users keep their values.
 - [x] 4. docs: STRUCTURE.md (tree + Conventions config paragraph),
       HANDBOOK.html (config bullet), GLOSSARY.md (user-state dir entry)
 - [x] 5. `npm run check` green (full suite once at the end — typecheck, lint --deny-warnings, all 5 test files)
-- [ ] 6. commit to current branch (git-safeguard: approval needed — staged, awaiting confirmation)
+- [x] 6. commit to current branch (`3fbb1a6`)
 - [x] 7. `code-review` skill: two-axis review, no hard findings, no code fixes needed
 - [ ] 8. close out: ticket 13 → done, plan marked
 
