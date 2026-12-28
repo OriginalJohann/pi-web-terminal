@@ -4,3 +4,7 @@ scratchpad/*
 node_modules/
 pi_shell.nix
 vscode_shell.nix
+
+# runtime state the extension/bridge write at load time (log/pid/commands.json)
+.runtime/
+pi-tmux-mirror/.runtime/
