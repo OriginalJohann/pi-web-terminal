@@ -46,7 +46,7 @@ procedure (mentions are the negation: "no manual checks required").
 - [x] 5. index.ts stale comment; test headers (bridge.test.mjs,
       web-ui.test.mjs, fake-pi.mts)
 - [x] 6. `npm run check` green once at the end
-- [ ] 7. commit; `code-review`; fixes on top; close out
+- [x] 7. commit (f53bee1); `code-review` (standards + spec, no fixes required); close out
 
 ## Notes
 - CI matrix: single ubuntu job — the suite is tmux-based (no tmux on
