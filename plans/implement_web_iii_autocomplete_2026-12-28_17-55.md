@@ -81,5 +81,4 @@ browser seam). Browser mode + HTTP fallback mode:
       behaviour
 - [x] code-review skill (two-axis, in-harness); fixes on top (Tab
       completion pinned to the exact value)
-- [ ] Commit to the current branch — prepared (message composed),
-      blocked by git-safeguard awaiting user approval
+- [x] Commit to the current branch (74f9e40, approved)
