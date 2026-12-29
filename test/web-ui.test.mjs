@@ -389,6 +389,55 @@ async function testBrowser({ pw, port, token, tokenFile, id, bin, pane, paneFile
       await page.waitForSelector("#cmds.hidden", { state: "attached", timeout: 5000 });
     }
 
+    console.error("[t11] dropdown placement");
+    // placement is a contract, not an accident: with the dropdown open, the
+    // composer is ALWAYS fully visible — the list floats over the terminal
+    // pane, its bottom edge pinned to the measured top edge of the composer,
+    // tracking the composer's auto-grow (38→120px). Asserted at the
+    // composer's minimum height AND after it has grown to the cap, plus a
+    // list-height sanity check (the open list stays within its cap).
+    {
+      const rects = () => {
+        const cmds = document.getElementById("cmds").getBoundingClientRect();
+        const comp = document.getElementById("composer").getBoundingClientRect();
+        return { listBottom: cmds.bottom, compTop: comp.top, listHeight: cmds.height };
+      };
+      // at the composer's minimum height: a fresh matching token
+      await page.fill("#composer", "/we");
+      await page.waitForFunction(
+        () => !document.getElementById("cmds").classList.contains("hidden"),
+        undefined, { timeout: 5000 },
+      );
+      let m = await page.evaluate(rects);
+      assert(m.compTop >= m.listBottom,
+        "placement: at the composer's minimum height the field is fully below the open list (no cover)");
+      assert(m.listHeight <= 180 + 1,
+        "placement: the open list stays within its 180px cap");
+      // grown to the cap: a multi-line draft keeps the first token matching,
+      // so the list stays open and must track the field's rising top edge —
+      // this is exactly the case the static-offset bug re-covered
+      const grownDraft = "/we\n" + Array.from({ length: 5 }, (_, i) => `pad line ${i + 1}`).join("\n");
+      // fill leaves the caret at the END of the draft — and the dropdown
+      // deliberately closes once the cursor leaves the first token
+      // (editing a later line of a draft never re-opens it). The gesture
+      // this phase pins: caret INSIDE the first token, i.e. after "/we" on
+      // line 1 — set it and fire the page's own input event, which
+      // re-filters (and re-anchors) exactly like a keystroke would.
+      await page.$eval("#composer", (el, v) => {
+        el.value = v;
+        el.setSelectionRange(3, 3);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }, grownDraft);
+      await page.waitForFunction(
+        () => !document.getElementById("cmds").classList.contains("hidden")
+          && document.getElementById("composer").style.height === "120px",
+        undefined, { timeout: 5000 },
+      );
+      m = await page.evaluate(rects);
+      assert(m.compTop >= m.listBottom,
+        "placement: with the composer grown to its 120px cap the field is still fully below the open list (no cover)");
+    }
+
     console.error("[t11] completion");
     // completion fills the composer: tap (the mobile-primary path) and Tab
     // (the keyboard path). The optional-arg hint ([...]) gets the trailing
