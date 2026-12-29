@@ -328,13 +328,23 @@
           package path):
 <pre><code>pi --extension .</code></pre>
           or install it for all your pi sessions (repo root == package root, so install the
-          repo itself):
-<pre><code>pi install /path/to/pi-web-terminal
-pi install git:&lt;host&gt;/&lt;owner&gt;/pi-web-terminal   # git reference form</code></pre>
+          repo itself). Two source kinds:
+<pre><code>pi install git:git@github.com:OriginalJohann/pi-web-terminal@home-repo-pi-web-terminal   # direct install (a copy)
+pi install /path/to/pi-web-terminal   # local path: loaded from that checkout, no copy (dev/reference mode)</code></pre>
+          The <code>git:</code> form is the direct install: pi clones the repo into
+          <code>~/.pi/agent/git/github.com/OriginalJohann/pi-web-terminal</code>, checks out the
+          pinned ref, and runs <code>npm install --omit=dev</code> there — pi then loads the
+          extension from that copy, independent of any local checkout. The local-path form
+          loads the extension from the resolved path <em>without copying</em> — fine for
+          development against a working tree, not the installed form. Update flow:
+          commit + push to the branch, then <code>pi update --extensions</code> — pi
+          reconciles the clone to the ref and reinstalls the declared dependencies.
           <p><strong>Where the extension finds <code>bridge/</code></strong> (first match wins):
           the package root always ships <code>bridge/</code> next to <code>index.ts</code> —
           <code>&lt;install dir&gt;/bridge/</code>, and <code>&lt;pi cwd&gt;/bridge/</code> when you
-          run pi from this checkout root. No separate installed copy is made or needed.</p></li>
+          run pi from this checkout root. A direct (git) install therefore runs its
+          bridge from the installed copy; only the local-path form runs it from the
+          checkout itself.</p></li>
       <li><strong>Run pi inside tmux</strong> (fresh or existing server — any socket; the
           extension reads <code>$TMUX</code> / <code>$TMUX_PANE</code> and works with
           <code>-L &lt;socket&gt;</code> setups too):
@@ -393,14 +403,15 @@ pi</code></pre></li>
       <li><strong>Install the bridge's one dependency</strong> (already done in this working
           copy; needed for a fresh clone):
 <pre><code>npm install        # at the repo root (= package root); installs: ws</code></pre></li>
-      <li><strong>Install the extension</strong> (same as Nix, step 3):
-          <code>pi install /path/to/pi-web-terminal</code> (or the <code>git:</code> reference).
+      <li><strong>Install the extension</strong> (same two source kinds as Nix, step 3 —
+          the direct <code>git:</code> install with the ref pinned to the working branch, or
+          the local-path form for dev/reference use).
           The bridge lives inside the package (<code>bridge/</code>, shipped by the
           <code>files</code> boundary next to <code>index.ts</code>), and the one runtime
           dependency (<code>ws</code>) is declared at the package root: a git install runs
-          <code>npm install --omit=dev</code> there automatically, a local-path install
-          uses this working copy in place — so the install is complete: no
-          further step needed.</li>
+          <code>npm install --omit=dev</code> in the installed copy automatically, a
+          local-path install uses the working copy in place — so the install is
+          complete: no further step needed.</li>
       <li><strong>tmux → pi → <code>/mirror-start</code></strong> — identical to Nix steps
           4–5 above. <code>~/.pi/mirror/</code> (password, config) is created on first
           use; <code>&lt;install dir&gt;/.runtime/</code> (log, pid) next to the package.</li>
