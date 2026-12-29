@@ -68,3 +68,11 @@ no staleness regression).
 ## Commits
 
 One commit per ticket (fixes for review on top), then code-review skill.
+
+Executed: 4 commits on `home-repo-pi-web-terminal`, pushed to origin —
+15777eb (plan + fixture, t01), f32bcf8 (t01 test block), 74f9fc3 (t02
+manifest), 9b39ba3 (t03 e2e + unit + docs). Ticket 01's assertion block
+sits adjacent to ticket 02's in one hunk of extension.test.mjs, so the
+fixture got its own commit and the test block landed as a second one.
+Code review (both axes, pre-commit): no hard findings; one comment
+inaccuracy fixed, included in the pushed commits.
