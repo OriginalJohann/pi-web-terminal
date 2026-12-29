@@ -822,7 +822,7 @@ try {
   tokenFile = path.join(os.tmpdir(), `mirror-web-ui-token-${process.pid}`);
   fs.writeFileSync(tokenFile, token + "\n", { mode: 0o600 });
   const testHome = path.join(os.tmpdir(), `mirror-web-ui-home-${process.pid}`);
-  fs.mkdirSync(path.join(testHome, ".pi", "mirror"), { recursive: true });
+  fs.mkdirSync(path.join(testHome, ".pi", "mirror", "runtime"), { recursive: true });
 
   // The command list the page's autocomplete fetches is seeded BEFORE the
   // bridge starts (the first /api/commands response seeds the bridge's TTL
@@ -832,7 +832,7 @@ try {
   // template (pi 1.6.0 frontmatter: description + argument-hint).
   // The dropdown's list is then the bridge's REAL command list: manifest +
   // templates + built-ins, not a hardcoded fixture.
-  fs.writeFileSync(path.join(testHome, ".pi", "mirror", "commands.json"), JSON.stringify({
+  fs.writeFileSync(path.join(testHome, ".pi", "mirror", "runtime", "commands.json"), JSON.stringify({
     commands: [
       { name: "webext-opt", description: "Seeded extension optional-arg", argumentHint: "[target]" },
       { name: "webext-req", description: "Seeded extension required-arg", argumentHint: "<file>" },

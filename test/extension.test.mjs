@@ -14,7 +14,7 @@
 //
 // Run: npm test   (no tmux required for THIS file).
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import net from "node:net";
 import path from "node:path";
 import os from "node:os";
@@ -50,6 +50,20 @@ async function main() {
   const token = Array.from({ length: 16 }, () => "abcdefghijklmnopqrstuvwxyz0123456789"[Math.floor(Math.random() * 36)]).join("");
   const tokenFile = path.join(os.tmpdir(), `exttest-token-${process.pid}`);
   fs.writeFileSync(tokenFile, token + "\n", { mode: 0o600 });
+  // Manifest state isolation (clobber regression): the extension writes the
+  // command manifest into the BRIDGE STATE DIR — in production the
+  // user-state dir's runtime/ (~/.pi/mirror/runtime, next to the token and
+  // mirror.json: a reinstall can never orphan it, see the migration block
+  // below). Seam: MIRROR_STATE_DIR, the SAME override the bridge's manifest
+  // reader uses (bridge/commands.mjs). Set before the bridge spawn (the
+  // child inherits it, so extension and bridge view ONE state dir) and before
+  // the factory import, so this test's fake session_start writes the
+  // manifest into a throwaway dir and never into live state (pre-fix, the
+  // write went into the install-dir .runtime: the web UI then served this
+  // test's two fake skills instead of the live session's, until the next
+  // session_start). Pre/post bytes of the live files prove it stays put.
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "exttest-state-"));
+  process.env.MIRROR_STATE_DIR = stateDir;
 
   const bridge = spawn(process.execPath, [SERVER], {
     env: {
@@ -79,6 +93,16 @@ async function main() {
   // The entry LOADS the config at import: throwaway file, never the real
   // ~/.pi/mirror (and the one-shot migration/seeding never fires here).
   process.env.MIRROR_CONFIG_FILE = path.join(os.tmpdir(), `exttest-cfg-${process.pid}.json`);
+  // The live-state snapshots (or absence) — the clobber regression reads them
+  // back after the session_start blocks: the user-state manifest (what a
+  // production bridge reads) and the install-dir .runtime (the pre-fix
+  // location — must stay byte-identical too: nothing writes there anymore).
+  const liveStateFiles = [
+    path.join(os.homedir(), ".pi", "mirror", "runtime", "commands.json"),
+    path.join(".runtime", "commands.json"),
+  ];
+  const liveStateBefore = liveStateFiles.map((f) =>
+    fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null);
 
   // Import the REAL factory + the fixture (both .ts — Node strips types).
   const { default: factory } = await import("../index.ts");
@@ -122,8 +146,9 @@ async function main() {
 
   // ---- feature 02 ticket 02: the manifest the REAL factory writes is
   // exactly the session's command list with the projected hints ----
-  // The manifest file: BRIDGE_STATE_DIR/commands.json (repo-root .runtime/ —
-  // gitignored runtime state, same location the standalone bridge reads).
+  // The manifest file: BRIDGE_STATE_DIR/commands.json — $MIRROR_STATE_DIR under
+  // this seam (the extension honors the same override the bridge's reader
+  // does), ~/.pi/mirror/runtime/ in production.
   // The recorded list is the full session list pi would expose: every
   // extension command (this process loads only THIS extension), one prompt
   // template, and skill commands named `skill:<name>`.
@@ -154,7 +179,7 @@ async function main() {
     const ctx = makeContext({ cwd: process.cwd(), sessionFile });
     await fake2.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
 
-    const manifestFile = path.join(".runtime", "commands.json");
+    const manifestFile = path.join(stateDir, "commands.json");
     const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8").replace(/\n$/, ""));
     // exactly the recorded list, in order, names exactly as invokable.
     assert.deepStrictEqual(
@@ -221,6 +246,116 @@ async function main() {
     await new Promise((r) => setTimeout(r, 100));
   }
   assert.strictEqual(sharedNow, true, "/mirror-start flips shared:true on the real bridge");
+
+  // ---- clobber regression: the LIVE manifest survives this test -----------
+  // Both session_starts above fired the real writeManifest. With the state
+  // dir honored, both live files (user-state manifest + the old install-dir
+  // .runtime) must be exactly what they were before (or still absent): this
+  // test may never write them.
+  const liveStateAfter = liveStateFiles.map((f) =>
+    fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null);
+  assert.deepStrictEqual(liveStateAfter, liveStateBefore,
+    "extension test wrote live manifest state (MIRROR_STATE_DIR seam not honored)");
+
+  // ---- install-location regression: state follows the USER, not the ----
+  // install. BRIDGE_STATE_DIR is the user-state dir (~/.pi/mirror/runtime —
+  // next to the token + mirror.json), so a reinstall or an install-location
+  // change (local checkout -> git install: the user's real incident, where
+  // the live session wrote its manifest to the NEW install's .runtime while
+  // the running bridge kept reading the OLD one) can never orphan state.
+  // First load migrates the last manifest from an old location (<install>/
+  // .runtime, then ~/.pi/mirror/commands.json — the old standalone-bridge
+  // fallback) into the new file; the new file's existence is the marker.
+  // Driven in a child process with a throwaway HOME and MIRROR_STATE_DIR
+  // UNSET (this process already imported the factory with the seam set, so
+  // only a fresh process re-runs the module-scope migration).
+  {
+    // The fake install dir: a copy of the extension entry + its module
+    // graph (index.ts, bridge/, lib/, mirror.json — the shipped files). The
+    // child imports THIS copy, so candidate (a) <install>/.runtime is the
+    // fake install's own .runtime — controllable, and exactly the shape of
+    // the user's incident (two install dirs, each with its own .runtime).
+    const migHome = fs.mkdtempSync(path.join(os.tmpdir(), "exttest-mig-home-"));
+    const fakeInstall = path.join(migHome, "install");
+    for (const rel of ["index.ts", "bridge", "lib", "mirror.json"])
+      fs.cpSync(path.join(HERE, "..", rel), path.join(fakeInstall, rel), { recursive: true });
+    // The fake install's .runtime: the manifest the OLD install wrote (the
+    // user's incident: the running bridge reads this one).
+    const oldA = path.join(fakeInstall, ".runtime", "commands.json");
+    const sentinel = JSON.stringify({
+      commands: [{ name: "mig-sentinel", description: "migrated", argumentHint: "" }],
+    }, null, 2) + "\n";
+    fs.mkdirSync(path.dirname(oldA), { recursive: true });
+    fs.writeFileSync(oldA, sentinel, { mode: 0o600 });
+    // Old location (b): the old standalone-bridge fallback in the user-state
+    // dir — only wins when (a) is absent (newest first).
+    const migOldFallback = path.join(migHome, ".pi", "mirror", "commands.json");
+    fs.mkdirSync(path.dirname(migOldFallback), { recursive: true });
+    const sentinelB = sentinel.replace("mig-sentinel", "mig-sentinel-b");
+    fs.writeFileSync(migOldFallback, sentinelB, { mode: 0o600 });
+    const migNew = path.join(migHome, ".pi", "mirror", "runtime", "commands.json");
+
+    // Child script: import the REAL extension entry from the FAKE install
+    // (the migration runs at module scope — the same place the factory
+    // import does it in a live pi load; the factory itself is NOT called).
+    // Then delete both old locations so the new file's content can only have
+    // come from the migration, and echo its bytes.
+    const migScript = path.join(migHome, "mig.mjs");
+    fs.writeFileSync(migScript, [
+      `const fs = await import("node:fs");`,
+      `await import(${JSON.stringify(fakeInstall + "/index.ts")});`,
+      `fs.rmSync(process.env.MIG_OLD_A, { force: true });`,
+      `fs.rmSync(process.env.MIG_OLD_B, { force: true });`,
+      `const dest = process.env.MIG_NEW_FILE;`,
+      `if (process.argv[2] === "junk")`,
+      `  fs.writeFileSync(dest, "JUNK (marker: no re-migration)\\n");`,
+      `process.stdout.write(fs.readFileSync(dest, "utf8"));`,
+      `process.exit(0);`,
+    ].join("\n"));
+    const runMig = (marker) => spawnSync(process.execPath, [migScript, ...(marker ? [marker] : [])], {
+        env: {
+          PATH: process.env.PATH,
+          HOME: migHome, // MIRROR_DIR = <throwaway>/... — never the real ~/.pi/mirror
+          MIG_OLD_A: oldA,
+          MIG_OLD_B: migOldFallback,
+          MIG_NEW_FILE: migNew,
+          MIRROR_CONFIG_FILE: path.join(migHome, "cfg.json"), // config seeding stays in the temp home
+        },
+        encoding: "utf8",
+        timeout: 30000,
+      });
+
+    // Run 1: no MIRROR_STATE_DIR, new file absent, BOTH old locations
+    // present -> the install-side (a) wins (newest first), bytes intact.
+    const r1 = runMig("");
+    assert.strictEqual(r1.status, 0, `migration child failed: ${r1.stderr}`);
+    assert.strictEqual(r1.stdout, sentinel,
+      "first load migrated the <install>/.runtime manifest into ~/.pi/mirror/runtime/ (bytes intact)");
+
+    // Marker: new file present -> a second load (even with junk in it) must
+    // NOT re-migrate over it. (b) is present on purpose: a broken marker
+    // (migration runs again) would overwrite the JUNK with sentinelB and the
+    // assert below would catch it.
+    fs.writeFileSync(migOldFallback, sentinelB, { mode: 0o600 });
+    fs.writeFileSync(migNew, "JUNK (marker: no re-migration)\n");
+    const r2 = runMig("junk");
+    assert.strictEqual(r2.status, 0, `marker child failed: ${r2.stderr}`);
+    assert.strictEqual(r2.stdout, "JUNK (marker: no re-migration)\n",
+      "migration is one-shot: the new file's existence is the marker");
+
+    // Fallback (b): with (a) gone (a wiped install dir — the user's incident
+    // after the reinstall), the user-state fallback is the migration source.
+    // (The child script deletes both old locations after copying, so reset
+    // the scene: new file absent, only (b) present.)
+    fs.rmSync(migNew, { force: true });
+    fs.writeFileSync(migOldFallback, sentinelB, { mode: 0o600 });
+    const r3 = runMig("");
+    assert.strictEqual(r3.status, 0, `fallback child failed: ${r3.stderr}`);
+    assert.strictEqual(r3.stdout, sentinelB,
+      "with <install>/.runtime gone, the ~/.pi/mirror/commands.json fallback migrates");
+
+    try { fs.rmSync(migHome, { recursive: true, force: true }); } catch {}
+  }
 
   // ---- teardown -----------------------------------------------------------
   // session_shutdown(quit) clears the keep-alive interval (so the test process

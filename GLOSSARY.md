@@ -52,7 +52,7 @@ killed by it.
 _Avoid_: server (too generic), service
 
 **Command manifest**:
-The `commands.json` in the bridge state dir — a pi session's FULL command
+The `commands.json` in the bridge state dir (`~/.pi/mirror/runtime/`) — a pi session's FULL command
 list (extension commands, prompt templates, skill commands named
 `skill:<name>`) projected by the pi-tmux-mirror extension at session start
 from pi's own command list (the very objects pi loaded — a projection, not
@@ -68,7 +68,8 @@ is the file and its content)
 
 **User-state dir**:
 `~/.pi/mirror/` — the one directory that survives a reinstall: the shared
-secret (token) AND the user config (mirror.json) live here, outside the
-install dir the installer can wipe.
-_Avoid_: state dir (too generic — the bridge's runtime log/pid dir is
-separate)
+secret (token), the user config (mirror.json) AND the bridge state dir
+(`runtime/`: the command manifest, the bridge log, the pid file) live here,
+outside the install dir the installer can wipe — state follows the user,
+not the install.
+_Avoid_: state dir (too generic)

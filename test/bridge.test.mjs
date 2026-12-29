@@ -207,11 +207,11 @@ function testCommands() {
     { commands: [{ name: "a", description: "d", argumentHint: "" }, { name: "b", description: "", argumentHint: "" }] },
   );
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "mirror-cmdtest-"));
-  fs.mkdirSync(path.join(home, ".pi", "mirror"), { recursive: true });
+  fs.mkdirSync(path.join(home, ".pi", "mirror", "runtime"), { recursive: true });
   fs.mkdirSync(path.join(home, ".pi", "agent", "prompts"), { recursive: true });
   fs.writeFileSync(path.join(home, ".pi", "agent", "prompts", "review.md"),
     "---\ndescription: Review staged changes\nargument-hint: <focus>\n---\nbody\n");
-  fs.writeFileSync(path.join(home, ".pi", "mirror", "commands.json"),
+  fs.writeFileSync(path.join(home, ".pi", "mirror", "runtime", "commands.json"),
     JSON.stringify({ commands: [{ name: "review", description: "ext review", argumentHint: "" }] }));
   const list = buildCommandList({ home, cwd: home });
   const names = list.commands.map((c) => c.name);
@@ -395,11 +395,11 @@ async function main() {
   // or writes the real ~/.pi. Fixture = one extension manifest command +
   // one prompt template ("review" name clash: manifest wins).
   const testHome = path.join(os.tmpdir(), `mirror-test-home-${process.pid}`);
-  fs.mkdirSync(path.join(testHome, ".pi", "mirror"), { recursive: true });
+  fs.mkdirSync(path.join(testHome, ".pi", "mirror", "runtime"), { recursive: true });
   fs.mkdirSync(path.join(testHome, ".pi", "agent", "prompts"), { recursive: true });
   fs.writeFileSync(path.join(testHome, ".pi", "agent", "prompts", "review.md"),
     "---\ndescription: template review\nargument-hint: <focus>\n---\nbody\n");
-  fs.writeFileSync(path.join(testHome, ".pi", "mirror", "commands.json"),
+  fs.writeFileSync(path.join(testHome, ".pi", "mirror", "runtime", "commands.json"),
     JSON.stringify({ commands: [{ name: "review", description: "ext review", argumentHint: "" },
                                   { name: "mirror-name", description: "rename", argumentHint: "<display name>" }] }));
   // Throwaway token: the test bridge reads it via MIRROR_TOKEN_FILE, so the WS
@@ -432,7 +432,7 @@ async function main() {
   const mname = cmdsR.json.commands.find((c) => c.name === "mirror-name");
   assert(mname && mname.argumentHint === "<display name>", "manifest argumentHint survives the endpoint");
   // cache: mutating the manifest within the TTL must NOT change the response
-  fs.writeFileSync(path.join(testHome, ".pi", "mirror", "commands.json"),
+  fs.writeFileSync(path.join(testHome, ".pi", "mirror", "runtime", "commands.json"),
     JSON.stringify({ commands: [{ name: "review", description: "CHANGED" }, { name: "mirror-late", description: "late" }] }));
   const cmdsCached = await httpJson(port, "GET", `/api/commands?token=${token}`);
   const cachedReview = cmdsCached.json.commands.find((c) => c.name === "review");

@@ -33,18 +33,30 @@ function findBridgeDir(cwd: string): string | null {
   }
   return null;
 }
-// Runtime state lives in a `.runtime` dir next to the extension install:
-// stable across the workspace moving (EXT_DIR is the install dir, not the
-// workspace) and OUT of the git checkout (it is a dot dir, and the install
-// dir is not the repo). The token stays in ~/.pi/mirror (a secret: it must
-// never sit next to code, and it is the one thing that must survive an
-// extension reinstall).
-const BRIDGE_STATE_DIR = EXT_DIR
-  ? path.join(EXT_DIR, ".runtime")
+// Runtime state lives in the USER-STATE dir (~/.pi/mirror/ — the dir that
+// already holds the shared secret and mirror.json): a reinstall, an
+// install-dir wipe, or an install-LOCATION change (local checkout -> git
+// install) can never orphan a long-running bridge's state, because the
+// state no longer sits NEXT TO THE INSTALL. (Regression: the old state dir
+// was <install>/.runtime; after the user reinstalled the extension as a git
+// package the live session wrote its manifest to the NEW install's
+// .runtime while the still-running bridge kept reading the OLD one — the
+// web UI then served the stale file (a test's two fake skills) until a
+// bridge restart that never came, because the state dir followed the
+// install, not the user.)
+// MIRROR_STATE_DIR: the SAME override the bridge's manifest reader honors
+// (bridge/commands.mjs) — the state dir (manifest + log + pid) moves to it
+// whole. Set by the extension test, so the test's fake session_start writes
+// the manifest into a throwaway dir instead of touching live state (this
+// process's import then skips the migration below, which is correct: a
+// redirected state dir is the test's own, nothing to migrate into it).
+const BRIDGE_STATE_DIR = process.env.MIRROR_STATE_DIR
+  ? process.env.MIRROR_STATE_DIR
   : path.join(MIRROR_DIR, "runtime");
 const TOKEN_FILE = path.join(MIRROR_DIR, "token");
 const BRIDGE_LOG = path.join(BRIDGE_STATE_DIR, "bridge.log");
 const BRIDGE_PID_FILE = path.join(BRIDGE_STATE_DIR, "bridge.pid");
+const MANIFEST_FILE = path.join(BRIDGE_STATE_DIR, "commands.json");
 
 // Extension config: mirror.json in the USER-STATE dir, next to the shared
 // secret (~/.pi/mirror/ — a reinstall can never wipe config or secret;
@@ -52,10 +64,41 @@ const BRIDGE_PID_FILE = path.join(BRIDGE_STATE_DIR, "bridge.pid");
 // package-root mirror.json). Read once at load: a change takes effect on
 // the next pi start. `historyLimit` = the tmux history-limit the extension
 // applies to mirrored tmux servers AND the scrollback the web UI can scroll
-// back to; `logging` = whether the bridge writes its log (the extension
-// dir's .runtime/bridge.log) at all (off => no file, no rotation, boot
-// errors visible nowhere — the trade the user opted into; default is on).
+// back to; `logging` = whether the bridge writes its log
+// (~/.pi/mirror/runtime/bridge.log) at all (off => no file, no rotation,
+// boot errors visible nowhere — the trade the user opted into; default is on).
 const MIRROR_CFG = loadConfig(EXT_DIR ?? process.cwd(), { log: (m: string) => console.warn(m) });
+
+// One-time migration of the manifest from the pre-user-state-dir locations
+// into $BRIDGE_STATE_DIR (production: ~/.pi/mirror/runtime/). Old
+// locations, newest first: <install>/.runtime/commands.json (wherever THIS
+// install sits — the dir holding index.ts) and ~/.pi/mirror/commands.json
+// (the old standalone-bridge fallback). Marker = the new file's existence,
+// so the copy happens at most once; never throws (a broken migration must
+// not fail the load: the endpoint falls back to the disk-derived list).
+// Only in production (MIRROR_STATE_DIR unset) — the test seam must not pull
+// live state into a throwaway dir.
+{
+  let did = false;
+  if (!process.env.MIRROR_STATE_DIR && !fs.existsSync(MANIFEST_FILE)) {
+    for (const old of [
+      path.join(EXT_DIR ?? process.cwd(), ".runtime", "commands.json"),
+      path.join(MIRROR_DIR, "commands.json"),
+    ]) {
+      try {
+        if (!fs.existsSync(old)) continue;
+        fs.mkdirSync(path.dirname(MANIFEST_FILE), { recursive: true });
+        fs.copyFileSync(old, MANIFEST_FILE);
+        did = true;
+        break;
+      } catch (e) {
+        logBridgeFail(`manifest migration FAILED from ${old} (${String(e)})`);
+        break;
+      }
+    }
+  }
+  if (did) logBridgeFail(`manifest migrated into ${MANIFEST_FILE} (old location ignored from now on)`);
+}
 
 function bridgeBase() {
   return `http://127.0.0.1:${BRIDGE_PORT}`;
@@ -141,8 +184,8 @@ async function ensureBridge(cwd: string): Promise<boolean> {
   }
   const serverMjs = path.join(bridgeDir, "server.mjs");
   // spawn detached under THIS node (process.execPath — the node running pi);
-  // The bridge owns its log (it writes .runtime/bridge.log itself, with
-  // rotation). We pipe the child's stdout/stderr into the same file as a
+  // The bridge owns its log (it writes ~/.pi/mirror/runtime/bridge.log itself,
+  // with rotation). We pipe the child's stdout/stderr into the same file as a
   // safety net: boot errors that happen BEFORE the bridge's log stream is set
   // up (a syntax error, a missing dependency like ws) go to stdout/stderr and
   // are appended here, so they stay visible in bridge.log. The bridge writes
@@ -162,14 +205,15 @@ async function ensureBridge(cwd: string): Promise<boolean> {
         // anything else in server.mjs, reads MIRROR_LOGGING at load time).
         MIRROR_HISTORY_LIMIT: String(MIRROR_CFG.historyLimit),
         MIRROR_LOGGING: MIRROR_CFG.logging ? "1" : "0",
-        // runtime state (log/pid/manifest) lives in the extension dir's
-        // .runtime/ — the bridge writes its log AND reads the command manifest
-        // from the SAME place the extension does (see log.mjs / commands.mjs).
-        // Exported unconditionally: with it unset, commands.mjs falls back to
-        // ~/.pi/mirror/commands.json and never sees the manifest the extension
-        // wrote into .runtime/ (audited bug: logging:false broke
-        // /api/commands / phone autocomplete silently). Logging-off only means
-        // the bridge writes no log file — MIRROR_STATE_DIR is inert there.
+        // runtime state (log/pid/manifest) lives in the user-state dir's
+        // runtime/ (~/.pi/mirror/runtime/) — the bridge writes its log AND
+        // reads the command manifest from the SAME place the extension does
+        // (see log.mjs / commands.mjs). Exported unconditionally: with it
+        // unset, commands.mjs falls back to the SAME dir
+        // (~/.pi/mirror/runtime/commands.json), and log.mjs to
+        // ~/.pi/mirror/bridge.log (standalone bridge: no extension, no
+        // runtime dir expected). Logging-off only means the bridge writes no
+        // log file — MIRROR_STATE_DIR is inert there.
         // The token stays in ~/.pi/mirror (MIRROR_TOKEN_FILE).
         MIRROR_STATE_DIR: BRIDGE_STATE_DIR,
         // Startup registry seed (bridge recovery): the socket the user's pi
@@ -323,8 +367,6 @@ async function passwordFileState(): Promise<string> {
 // atomically (temp + rename) so the bridge never reads a half-written file;
 // best-effort: on failure the extension still works, the endpoint falls
 // back to the standalone disk-derived list until next session_start.
-const MANIFEST_FILE = path.join(BRIDGE_STATE_DIR, "commands.json");
-
 export function buildManifest(
   entries: { name: string; description?: string; argumentHint?: string }[],
 ) {
