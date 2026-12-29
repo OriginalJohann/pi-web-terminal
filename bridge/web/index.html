@@ -67,14 +67,18 @@
               color: var(--text); border: 1px solid var(--border-strong); border-radius: 6px; padding: 8px;
               font: 14px/1.4 ui-monospace, "Cascadia Code", Menlo, monospace; }
   #composer:focus { outline: none; border-color: var(--accent-blue); }
-  /* Slash-command autocomplete: a small custom <ul> under the header (above
-     the composer), not <datalist> — datalist can't show description + arg
-     hint per row and can't complete on Tab without focus loss on mobile.
-     Rows are tappable: phones rarely expose Tab, so tap is the primary
-     completion path (Tab is a bonus for hardware keyboards). */
-  #cmds { position: fixed; left: 0; right: 0; /* sits above the toolbar (≈48px) + safe area */
-           bottom: calc(48px + env(safe-area-inset-bottom)); z-index: 20;
-           background: var(--bg-panel); border-top: 1px solid var(--border-strong);
+  /* Slash-command autocomplete: a small custom <ul> over the terminal pane —
+     not <datalist> — datalist can't show description + arg hint per row and
+     can't complete on Tab without focus loss on mobile. It opens TOWARDS
+     the top: a fixed overlay whose BOTTOM edge is set from JS (anchorCmds)
+     to the measured top edge of the composer, so it never covers the field
+     being typed into — the area it covers is the terminal pane (scrollback
+     output), and it tracks the field as the composer auto-grows (38→120px).
+     The list scrolls internally past 180px. Rows are tappable: phones rarely
+     expose Tab, so tap is the primary completion path (Tab is a bonus for
+     hardware keyboards). */
+  #cmds { position: fixed; left: 0; right: 0; z-index: 20;
+          background: var(--bg-panel); border-top: 1px solid var(--border-strong);
            max-height: 180px; overflow-y: auto; }
   #cmds li { display: flex; align-items: baseline; gap: 8px; padding: 6px 10px;
              font-size: 13px; cursor: pointer; border-bottom: 1px solid var(--bg-input); }
@@ -310,6 +314,9 @@ function refit() {
   fitRaf = requestAnimationFrame(() => { fitRaf = null; fitFontTo(currentCols); });
 }
 window.addEventListener("resize", refit);
+// The list's anchor tracks the composer's top edge — a rotation changes the
+// layout, so re-measure while it is open (resize also fires on rotation).
+window.addEventListener("resize", anchorCmds);
 // The wrap's width can change WITHOUT a window resize event (iOS URL-bar
 // collapse, keyboard, PWA fullscreen, devtools) — observe the element itself.
 // The fit is idempotent (it no-ops unless the computed size changed), so
@@ -516,6 +523,16 @@ function cmdToken() {
   if (firstWs !== -1 && sel > firstWs) return ""; // cursor past the first token
   return v.slice(0, firstWs === -1 ? sel : firstWs);
 }
+function anchorCmds() {
+  // The list's BOTTOM edge = the composer wrapper's top edge (measured), so
+  // the field is geometrically never covered: the overlay floats over the
+  // terminal pane only. Re-run on every open/filter and on window
+  // resize/rotation — the composer auto-grows (38→120px) under the list
+  // as the draft gets multi-line, and the list tracks it (Q4/Q5 anchor).
+  const box = $("cmds");
+  if (box.classList.contains("hidden")) return;
+  box.style.bottom = (window.innerHeight - $("composer-wrap").getBoundingClientRect().top) + "px";
+}
 function renderCmds() {
   const box = $("cmds");
   const tok = cmdToken();
@@ -539,6 +556,7 @@ function renderCmds() {
         box.appendChild(li);
       });
       box.classList.remove("hidden");
+      anchorCmds(); // (re-)anchor: on open AND on every keystroke while open
       return;
     }
   }
@@ -550,9 +568,9 @@ function completeCmd(cmd) {
   composer.focus();
   $("cmds").classList.add("hidden");
 }
-// Tap/click anywhere OUTSIDE the dropdown dismisses it (the fixed list would
-// otherwise stay up and cover the composer/terminal until the text no longer
-// matches). Presses inside the composer are exempt — they re-filter via the
+// Tap/click anywhere OUTSIDE the dropdown dismisses it (it would otherwise
+// stay open until the text no longer matches). Presses inside the composer
+// are exempt — they re-filter via the
 // input event, which re-opens the list while the command prefix still
 // matches, and the keyboard stays on the field. pointerdown (not click) so
 // the list closes before the tap's focus change could race the re-render.
