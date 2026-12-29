@@ -33,6 +33,7 @@ import type {
   ExtensionUIContext,
   SessionShutdownEvent,
   SessionStartEvent,
+  SlashCommandInfo,
 } from "../node_modules/@earendil-works/pi-coding-agent/dist/index.js";
 
 // ---------------------------------------------------------------------------
@@ -174,7 +175,7 @@ interface RegisteredCommandRec {
 
 export interface FakePi {
   /** Pass this to the real extension factory: `factory(fake.pi)`. */
-  pi: unknown;
+  pi: { getCommands?: () => SlashCommandInfo[] } & Record<string, unknown>;
   /** Emit a lifecycle event to the handler the factory registered. */
   emit(
     event: "session_start" | "session_shutdown",
@@ -190,12 +191,20 @@ export interface FakePi {
 /**
  * Create the fake pi. Then load the real factory: `factory(fake.pi)` (the
  * factory is `export default` from index.ts (the package entry).
+ *
+ * `opts.commands` records the session's FULL command list — extension
+ * commands, prompt templates, skill commands — in the documented list shape
+ * (name, description, source, sourceInfo; skill entries named `skill:<name>`).
+ * When supplied, the fake pi answers `getCommands()` with it, exactly as
+ * pi's ExtensionAPI does once the runtime is bound (during extension
+ * loading the real pi throws — the list only ever matters from
+ * session_start on, which is when the extension consumes it).
  */
-export function createFakePi(): FakePi {
+export function createFakePi(opts: { commands?: SlashCommandInfo[] } = {}): FakePi {
   const handlers: Partial<Record<"session_start" | "session_shutdown", (event: unknown, ctx: ExtensionContext) => unknown>> = {};
   const commands: RegisteredCommandRec[] = [];
 
-  const pi: unknown = {
+  const pi: { getCommands?: () => SlashCommandInfo[] } & Record<string, unknown> = {
     on: (event: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) => {
       if (event === "session_start" || event === "session_shutdown") {
         handlers[event] = handler;
@@ -206,6 +215,7 @@ export function createFakePi(): FakePi {
       commands.push({ name, description: options.description, handler: options.handler });
     },
   };
+  if (opts.commands) pi.getCommands = () => opts.commands!;
 
   return {
     pi,
