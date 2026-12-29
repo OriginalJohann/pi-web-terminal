@@ -233,17 +233,36 @@ function testCommands() {
   assert.strictEqual(review.description, "ext review", "template dir + manifest dedup: manifest wins");
   fs.rmSync(home, { recursive: true, force: true });
   const cmds = list.commands;
-  assert.strictEqual(matchCommands(cmds, "/mi").length, 0, "no prefix match -> empty (built-ins have no 'mi...')");
+  assert.strictEqual(matchCommands(cmds, "/mi").length, 0, "unmatched string -> empty (no built-in name contains 'mi')");
   const all = [{ name: "mirror-name", description: "", argumentHint: "<x>" }, { name: "mirror-phone", description: "", argumentHint: "[WxH]" }];
-  assert.deepStrictEqual(matchCommands(all, "/mirror"), all, "prefix match keeps order");
+  assert.deepStrictEqual(matchCommands(all, "/mirror"), all, "containment match keeps list order");
   assert.strictEqual(matchCommands(all, "mirror-name").length, 1, "slash-less token still matches (token may lack /)");
+  // feature 06 (Web VI): the rule is case-insensitive CONTAINMENT on the
+  // name (not prefix, not fuzzy): a mid-name query returns EVERY row whose
+  // name contains it, in list order; a non-contiguous subsequence matches
+  // nothing; name-only (description/hint stay display-only).
+  const grills = [
+    { name: "grill-me", description: "", argumentHint: "" },
+    { name: "Grill-With-Docs", description: "", argumentHint: "" },
+    { name: "grilling", description: "", argumentHint: "" },
+    { name: "unrelated", description: "grill description", argumentHint: "[grill-hint]" },
+  ];
+  assert.deepStrictEqual(matchCommands(grills, "/grill"), grills.slice(0, 3),
+    "mid-name query matches every containing row (case-insensitive, list order, name-only)");
+  assert.strictEqual(matchCommands(grills, "/grld").length, 0,
+    "non-contiguous subsequence matches nothing (plain substring, not fuzzy)");
+  assert.strictEqual(matchCommands(grills, "/zzz").length, 0, "unmatched string -> zero rows");
+  const ten = Array.from({ length: 10 }, (_, i) => ({ name: `xgrill${i}`, description: "", argumentHint: "" }));
+  assert.deepStrictEqual(matchCommands(ten, "/grill"), ten.slice(0, 8),
+    "over-cap containing list still yields exactly 8 rows, in list order");
   assert.strictEqual(buildCompletion({ name: "mirror-name", argumentHint: "<x>" }), "/mirror-name", "required arg: no trailing space");
   assert.strictEqual(buildCompletion({ name: "mirror-phone", argumentHint: "[WxH]" }), "/mirror-phone ", "optional arg: trailing space");
   assert.strictEqual(buildCompletion({ name: "quit", argumentHint: "" }), "/quit");
   // Feature 02 ticket 03: the /skill: scope is a TESTED rule, not a side
   // effect of name shapes: a `/skill:` token matches only `skill:`-named
-  // entries (case-insensitive prefix, the dropdown cap applies); a plain
-  // token matches NO skill entries (skills stay in their own namespace).
+  // entries (case-insensitive containment, the dropdown cap applies); a
+  // plain token matches NO skill entries (skills stay in their own
+  // namespace).
   const skills = [
     { name: "skill:code-review", description: "", argumentHint: "[request]" },
     { name: "skill:grilling", description: "", argumentHint: "[request]" },
@@ -252,7 +271,7 @@ function testCommands() {
   assert.deepStrictEqual(matchCommands(withSkills, "/skill:"), skills,
     "/skill: matches exactly the skill entries (plain commands stay out)");
   assert.deepStrictEqual(matchCommands(withSkills, "/SKILL:GRI"), [skills[1]],
-    "/skill: filter is a case-insensitive name prefix");
+    "/skill: filter is a case-insensitive name containment");
   assert.strictEqual(matchCommands(all, "/skill:").length, 0, "no skill rows from a skill-less list");
   const nineSkills = Array.from({ length: 9 }, (_, i) => ({ name: `skill:s${i}`, description: "", argumentHint: "[request]" }));
   assert.strictEqual(matchCommands(nineSkills, "/skill:").length, 8, "the /skill: dropdown stays capped at 8");

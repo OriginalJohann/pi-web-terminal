@@ -547,7 +547,7 @@ function anchorCmds() {
 function renderCmds() {
   const box = $("cmds");
   const tok = cmdToken();
-  // name stage: first token starts with "/" and prefix-matches a command
+  // name stage: first token starts with "/" and containment-matches a command
   // (cmdToken() already returns "" once the cursor leaves the first token)
   if (tok.startsWith("/")) {
     const m = matchCommands(cmds, tok);
@@ -582,8 +582,8 @@ function completeCmd(cmd) {
 // Tap/click anywhere OUTSIDE the dropdown dismisses it (it would otherwise
 // stay open until the text no longer matches). Presses inside the composer
 // are exempt — they re-filter via the
-// input event, which re-opens the list while the command prefix still
-// matches, and the keyboard stays on the field. pointerdown (not click) so
+// input event, which re-opens the list while the command still matches
+// (containment on the name), and the keyboard stays on the field. pointerdown (not click) so
 // the list closes before the tap's focus change could race the re-render.
 document.addEventListener("pointerdown", (e) => {
   if ($("cmds").classList.contains("hidden")) return;

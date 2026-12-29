@@ -49,6 +49,11 @@ import os from "node:os";
 import fs from "node:fs";
 import assert from "node:assert";
 import { fileURLToPath } from "node:url";
+// The dropdown's expected rows use the SAME pure match rule the served page
+// imports (web/commands.js:matchCommands) — the test never re-implements the
+// rule, so a rule regression (e.g. back to prefix) fails the round trip,
+// not just the unit tests. Unit-tested in test/bridge.test.mjs.
+import { matchCommands } from "../bridge/web/commands.js";
 import { createRequire } from "node:module";
 
 const requirePkgRoot = createRequire(new URL("../index.ts", import.meta.url));
@@ -129,14 +134,11 @@ function bytesAre(buf, expected, msg) {
 }
 // Ticket 11: the expected dropdown rows come from the live bridge list
 // (the test client's own GET /api/commands — the same endpoint the page
-// fetches), filtered with the documented match rule (prefix, case-
-// insensitive, capped at 8 — the behavior web/commands.js:matchCommands
-// implements and test/bridge.test.mjs unit-tests). The expected values are
-// data from the bridge, never a test-side constant.
-function expectedMatchRows(list, query) {
-  const q = query.replace(/^\//, "").toLowerCase();
-  return list.filter((c) => c.name && c.name.toLowerCase().startsWith(q)).slice(0, 8);
-}
+// fetches), filtered with the documented match rule — the SAME imported
+// matchCommands the served page uses (case-insensitive containment on the
+// name, capped at 8, list order; test/bridge.test.mjs unit-tests it). The
+// expected values are data from the bridge, never a test-side constant.
+const expectedMatchRows = (list, query) => matchCommands(list, query);
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -349,20 +351,27 @@ async function testBrowser({ pw, port, token, tokenFile, id, bin, pane, paneFile
 
     console.error("[t11] dropdown rows");
     // slash token -> dropdown of matching commands: the query is a
-    // distinctive 2-char prefix so the assertion is a match, not the whole
-    // list. The expected rows are the live bridge list filtered with the
-    // documented match rule (web/commands.js:matchCommands semantics —
-    // prefix, case-insensitive, capped at 8; unit-tested in
+    // distinctive 2-char fragment so the assertion is a match, not the
+    // whole list. The expected rows are the live bridge list filtered with
+    // the documented match rule (web/commands.js:matchCommands semantics —
+    // case-insensitive containment, capped at 8, list order; unit-tested in
     // test/bridge.test.mjs), and the rendered rows are asserted against
     // them row for row: each row shows the command name, its description
-    // and its argument hint.
+    // and its argument hint. The seed is shaped so containment and prefix
+    // yield DIFFERENT rows: the middle-name row matches only under
+    // containment (a regression to prefix fails here, not just in the
+    // unit tests).
     {
       const tok = "/we";
       const expected = expectedMatchRows(liveList, tok).map((c) => ({
         name: c.name, desc: c.description || "", hint: c.argumentHint || null,
       }));
-      assert(expected.length > 0, "prefix query matches at least one command");
-      assert(expected.every((r) => r.name.startsWith("we")), "the match is a prefix match");
+      assert(expected.length > 0, "containment query matches at least one command");
+      assert(expected.every((r) => r.name.toLowerCase().includes("we")),
+        "the match is containment on the name");
+      const midNameRow = expected.find((r) => !r.name.toLowerCase().startsWith("we"));
+      assert(midNameRow,
+        "seed divergence: at least one row matches only by containment (not prefix)");
       await page.fill("#composer", tok);
       await page.waitForFunction(
         () => document.getElementById("cmds").classList.contains("hidden") === false,
@@ -800,6 +809,11 @@ async function testHttp({ port, token, id, bin, pane, paneFile }) {
     assert(seededTpl && seededTpl.description === "Seeded template greet" && seededTpl.argumentHint === "[who]",
       "dropdown source: the seeded prompt template is served with frontmatter metadata");
     assert(list.some((c) => c.name === "model"), "dropdown source: the bridge's built-ins are in the list");
+    // feature 06 (Web VI): the middle-name containment row rides the same
+    // list (the /we query's divergence row: contained, not prefixed)
+    const seededMid = list.find((c) => c.name === "reweave");
+    assert(seededMid,
+      "dropdown source: the seeded middle-name containment command is served");
     // feature 02 (Web IV): the seeded skill command rides the same list
     const seededSkill = list.find((c) => c.name === "skill:code-review");
     assert(seededSkill && seededSkill.argumentHint === "[request]" && seededSkill.description === "Review the changes",
@@ -854,6 +868,12 @@ try {
     commands: [
       { name: "webext-opt", description: "Seeded extension optional-arg", argumentHint: "[target]" },
       { name: "webext-req", description: "Seeded extension required-arg", argumentHint: "<file>" },
+      // feature 06 (Web VI): a middle-name containment row — "we" (the
+      // /we distinctive query) occurs only in the MIDDLE of this name, so
+      // the row matches under containment but NOT under the retired prefix
+      // rule: a regression to prefix fails the dropdown round trip, not
+      // just the unit tests.
+      { name: "reweave", description: "Seeded extension middle-name containment", argumentHint: "" },
       // Feature 02 (Web IV): a skill command, in the exact manifest shape
       // index.ts:writeManifest projects from pi.getCommands() — name
       // `skill:<name>`, description from the skill's frontmatter, the

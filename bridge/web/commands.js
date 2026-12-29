@@ -3,9 +3,11 @@
 // and in the browser (index.html, <script type="module">).
 export function matchCommands(list, token) {
   // token = "/foo" (first composer token, slash included, no whitespace)
-  // -> prefix-matching commands (case-insensitive), capped for the dropdown.
+  // -> commands whose NAME CONTAINS the token string, case-insensitive
+  // (plain contiguous containment — no fuzzy/subsequence), name-only
+  // (description/hint are display-only), list order, capped for the dropdown.
   const q = (token || "").replace(/^\//, "").toLowerCase();
-  return (list || []).filter((c) => c.name && c.name.toLowerCase().startsWith(q)).slice(0, 8);
+  return (list || []).filter((c) => c.name && c.name.toLowerCase().includes(q)).slice(0, 8);
 }
 export function buildCompletion(cmd) {
   // "/name" + trailing space only when the hint marks an OPTIONAL arg

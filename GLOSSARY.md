@@ -73,3 +73,9 @@ secret (token), the user config (mirror.json) AND the bridge state dir
 outside the install dir the installer can wipe — state follows the user,
 not the install.
 _Avoid_: state dir (too generic)
+
+**Match rule**:
+The composer-autocomplete filter applied to the first token —
+case-insensitive substring containment on the command name, capped at 8
+rows, list order.
+_Avoid_: fuzzy (that is subsequence matching), prefix (the retired v1 rule)
