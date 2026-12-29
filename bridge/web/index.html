@@ -71,13 +71,19 @@
      not <datalist> — datalist can't show description + arg hint per row and
      can't complete on Tab without focus loss on mobile. It opens TOWARDS
      the top: a fixed overlay whose BOTTOM edge is set from JS (anchorCmds)
-     to the measured top edge of the composer, so it never covers the field
-     being typed into — the area it covers is the terminal pane (scrollback
-     output), and it tracks the field as the composer auto-grows (38→120px).
-     The list scrolls internally past 180px. Rows are tappable: phones rarely
+     flush to the measured TOP edge of the composer (#composer textarea) —
+     the seam contract: no terminal, no gap between the list and the field,
+     and the field is geometrically never covered (the area covered is the
+     terminal pane, i.e. scrollback output); it tracks the field as the
+     composer auto-grows (38→120px) and across viewport resizes. The list
+     scrolls internally past 180px. Rows are tappable: phones rarely
      expose Tab, so tap is the primary completion path (Tab is a bonus for
      hardware keyboards). */
-  #cmds { position: fixed; left: 0; right: 0; z-index: 20;
+  /* margin: 0 — the UA default ul margin (16px) would otherwise leave a
+     visible gap between the list's bottom edge and the composer: the seam
+     anchor positions the margin edge, and the gap is terminal showing
+     through (the seam contract below). */
+  #cmds { position: fixed; left: 0; right: 0; z-index: 20; margin: 0;
           background: var(--bg-panel); border-top: 1px solid var(--border-strong);
            max-height: 180px; overflow-y: auto; }
   #cmds li { display: flex; align-items: baseline; gap: 8px; padding: 6px 10px;
@@ -314,9 +320,13 @@ function refit() {
   fitRaf = requestAnimationFrame(() => { fitRaf = null; fitFontTo(currentCols); });
 }
 window.addEventListener("resize", refit);
-// The list's anchor tracks the composer's top edge — a rotation changes the
+// The seam tracks the composer's top edge — a rotation changes the
 // layout, so re-measure while it is open (resize also fires on rotation).
 window.addEventListener("resize", anchorCmds);
+// The composer's OWN height can change without a window resize (auto-grow
+// 38→120px while the dropdown is open, e.g. after completion resets it):
+// the same pattern as term-wrap's refit — re-anchor while it is open.
+new ResizeObserver(anchorCmds).observe($("composer"));
 // The wrap's width can change WITHOUT a window resize event (iOS URL-bar
 // collapse, keyboard, PWA fullscreen, devtools) — observe the element itself.
 // The fit is idempotent (it no-ops unless the computed size changed), so
@@ -524,14 +534,15 @@ function cmdToken() {
   return v.slice(0, firstWs === -1 ? sel : firstWs);
 }
 function anchorCmds() {
-  // The list's BOTTOM edge = the composer wrapper's top edge (measured), so
-  // the field is geometrically never covered: the overlay floats over the
-  // terminal pane only. Re-run on every open/filter and on window
-  // resize/rotation — the composer auto-grows (38→120px) under the list
-  // as the draft gets multi-line, and the list tracks it (Q4/Q5 anchor).
+  // SEAM CONTRACT: the list's BOTTOM edge sits exactly on the composer's
+  // (#composer textarea) TOP edge (measured) — no terminal, no gap between
+  // them, and the field is geometrically never covered: the overlay floats
+  // over the terminal pane only. Re-run on every open/filter and on
+  // window resize/rotation and on the composer's own resize (its 38→120px
+  // auto-grow as the draft gets multi-line) — the seam tracks all of it.
   const box = $("cmds");
   if (box.classList.contains("hidden")) return;
-  box.style.bottom = (window.innerHeight - $("composer-wrap").getBoundingClientRect().top) + "px";
+  box.style.bottom = (window.innerHeight - $("composer").getBoundingClientRect().top) + "px";
 }
 function renderCmds() {
   const box = $("cmds");

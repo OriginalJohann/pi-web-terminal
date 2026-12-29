@@ -390,13 +390,24 @@ async function testBrowser({ pw, port, token, tokenFile, id, bin, pane, paneFile
     }
 
     console.error("[t11] dropdown placement");
-    // placement is a contract, not an accident: with the dropdown open, the
-    // composer is ALWAYS fully visible — the list floats over the terminal
-    // pane, its bottom edge pinned to the measured top edge of the composer,
-    // tracking the composer's auto-grow (38→120px). Asserted at the
-    // composer's minimum height AND after it has grown to the cap, plus a
-    // list-height sanity check (the open list stays within its cap).
+    // SEAM CONTRACT (not an accident): with the dropdown open, its bottom
+    // edge sits EXACTLY on the composer's (the #composer textarea's) top
+    // edge — no terminal, no gap between list and field — and the field is
+    // ALWAYS fully visible (the list floats over the terminal pane only).
+    // The seam is asserted exactly (±1px rounding) at the composer's
+    // minimum height AND after it has grown to the 120px cap (the field's
+    // rising top edge must be tracked), AND after a viewport change
+    // (rotation/keyboard resizes the page; the window resize re-anchor
+    // must keep the seam flush), plus a list-height sanity check (the open
+    // list stays within its 180px cap).
     {
+      const seamFlush = (m) => Math.abs(m.compTop - m.listBottom) <= 1;
+      const seamAssert = (label, m) => {
+        assert(m.compTop >= m.listBottom,
+          `placement: ${label} — the field is fully below the open list (no cover)`);
+        assert(seamFlush(m),
+          `placement: ${label} — the seam is flush (list bottom == composer top, ±1px)`);
+      };
       const rects = () => {
         const cmds = document.getElementById("cmds").getBoundingClientRect();
         const comp = document.getElementById("composer").getBoundingClientRect();
@@ -409,8 +420,7 @@ async function testBrowser({ pw, port, token, tokenFile, id, bin, pane, paneFile
         undefined, { timeout: 5000 },
       );
       let m = await page.evaluate(rects);
-      assert(m.compTop >= m.listBottom,
-        "placement: at the composer's minimum height the field is fully below the open list (no cover)");
+      seamAssert("at the composer's minimum height", m);
       assert(m.listHeight <= 180 + 1,
         "placement: the open list stays within its 180px cap");
       // grown to the cap: a multi-line draft keeps the first token matching,
@@ -434,8 +444,16 @@ async function testBrowser({ pw, port, token, tokenFile, id, bin, pane, paneFile
         undefined, { timeout: 5000 },
       );
       m = await page.evaluate(rects);
-      assert(m.compTop >= m.listBottom,
-        "placement: with the composer grown to its 120px cap the field is still fully below the open list (no cover)");
+      seamAssert("with the composer grown to its 120px cap", m);
+      // viewport change: rotation/keyboard resizes the page WITHOUT an
+      // input event — the window resize re-anchor must keep the seam flush
+      // (the composer stays at its 120px inline height, the list follows
+      // the field's new top edge). Landscape swap for the measurable change;
+      // restored before the later phases so their layout is unchanged.
+      await page.setViewportSize({ width: 844, height: 390 });
+      m = await page.evaluate(rects);
+      seamAssert("after a viewport change", m);
+      await page.setViewportSize({ width: 390, height: 844 });
     }
 
     console.error("[t11] completion");
