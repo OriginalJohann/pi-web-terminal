@@ -51,6 +51,21 @@ and serves the web UI. Owned by the extension (spawned on demand), never
 killed by it.
 _Avoid_: server (too generic), service
 
+**Command manifest**:
+The `commands.json` in the bridge state dir — a pi session's FULL command
+list (extension commands, prompt templates, skill commands named
+`skill:<name>`) projected by the pi-tmux-mirror extension at session start
+from pi's own command list (the very objects pi loaded — a projection, not
+a second hardcoded list), and served by the bridge's GET /api/commands for
+the web composer's autocomplete. Skills are triggered in the composer via
+the `/skill:` token; the manifest carries no argument hints from pi — the
+extension projects them (own commands: as registered, skills: `[request]`,
+prompt templates: none). Without a manifest (standalone bridge) the bridge
+serves its disk-derived fallback (prompt templates from disk + built-in
+table).
+_Avoid_: slash-command list (the dropdown renders the manifest; the term
+is the file and its content)
+
 **User-state dir**:
 `~/.pi/mirror/` — the one directory that survives a reinstall: the shared
 secret (token) AND the user config (mirror.json) live here, outside the

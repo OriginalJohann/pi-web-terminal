@@ -484,6 +484,114 @@ async function testBrowser({ pw, port, token, tokenFile, id, bin, pane, paneFile
       await page.fill("#composer", "");
     }
 
+    // ---- feature 02 (Web IV): the /skill: token lists the session's skills
+    // in the SAME dropdown. No new client logic: the seeded manifest carries
+    // a skill entry in the exact shape index.ts:writeManifest projects
+    // (name `skill:<name>`, frontmatter description, the optional-arg
+    // [request] hint), and the existing match/completion helpers carry it —
+    // the same pane-side byte oracle as tickets 10/11.
+
+    console.error("[web-iv] list source");
+    const liveSkillApi = await httpJson(port, "GET", `/api/commands?token=${token}`);
+    assert.strictEqual(liveSkillApi.status, 200, "dropdown source: /api/commands serves the list");
+    const liveSkillList = liveSkillApi.json.commands;
+    const seededSkill = liveSkillList.find((c) => c.name === "skill:code-review");
+    assert(seededSkill && seededSkill.argumentHint === "[request]" && seededSkill.description === "Review the changes",
+      "list source: the seeded skill command is served (skill:<name>, frontmatter description, [request] hint)");
+
+    console.error("[web-iv] dropdown rows");
+    // `/skill:` opens the dropdown with exactly the skill rows: name,
+    // description, and argument hint rendered per row.
+    {
+      await page.fill("#composer", "/skill:");
+      await page.waitForFunction(
+        () => document.getElementById("cmds").classList.contains("hidden") === false,
+        undefined,
+        { timeout: 5000 },
+      );
+      const domRows = await page.$$eval("#cmds li",
+        (lis) => lis.map((li) => ({
+          name: li.querySelector(".nm")?.textContent || "",
+          desc: li.querySelector(".ds")?.textContent || "",
+          hint: li.querySelector(".hint")?.textContent || null,
+        })),
+      );
+      assert.deepStrictEqual(
+        domRows.map((r) => r.name).map((n) => n.replace(/^\//, "")),
+        expectedMatchRows(liveSkillList, "/skill:").map((c) => c.name),
+        "/skill: lists exactly the matching skill rows");
+      const row = domRows.find((r) => r.name === "/skill:code-review");
+      assert(row, "the skill row is rendered");
+      assert.strictEqual(row.desc, "Review the changes", "skill row shows the description");
+      assert.strictEqual(row.hint, "[request]", "skill row shows the argument hint");
+    }
+
+    // a plain / token shows no skill rows: the command list stays what it is
+    // today (the first 8 matches are the current leading entries — the skills
+    // sit past the cap, and the /skill: namespace is the only skill trigger).
+    {
+      const expected = expectedMatchRows(liveSkillList, "/").map((c) => c.name);
+      assert(expected.length > 0 && expected.every((n) => !n.startsWith("skill:")),
+        "plain / match carries no skill entries");
+      await page.fill("#composer", "/");
+      await page.waitForFunction(
+        () => document.getElementById("cmds").classList.contains("hidden") === false,
+        undefined,
+        { timeout: 5000 },
+      );
+      const domRows = await page.$$eval("#cmds li",
+        (lis) => lis.map((li) => li.dataset.name));
+      assert.deepStrictEqual(domRows, expected, "plain / dropdown = the plain / matches (no skill rows)");
+    }
+
+    console.error("[web-iv] completion");
+    // completing a skill fills /skill:<name> with the trailing space (the
+    // optional-arg [request] hint — the free-text request follows) and keeps
+    // focus in the composer; tap and Tab both complete.
+    {
+      await page.fill("#composer", "/skill:");
+      await page.waitForFunction(
+        () => [...document.getElementById("cmds").children].some((li) => li.dataset.name === "skill:code-review"),
+        undefined,
+        { timeout: 5000 },
+      );
+      await page.click('#cmds li[data-name="skill:code-review"]');
+      await page.waitForSelector("#cmds.hidden", { state: "attached", timeout: 5000 });
+      assert.strictEqual(await page.$eval("#composer", (el) => el.value), "/skill:code-review ",
+        "skill completion: /skill:<name> + trailing space (request follows)");
+      // Tab completes the highlighted row (the keyboard path)
+      await page.fill("#composer", "/skill:");
+      await page.waitForFunction(
+        () => document.getElementById("cmds").classList.contains("hidden") === false,
+        undefined,
+        { timeout: 5000 },
+      );
+      await page.press("#composer", "Tab");
+      await page.waitForSelector("#cmds.hidden", { state: "attached", timeout: 5000 });
+      const tabVal = await page.$eval("#composer", (el) => el.value);
+      assert.strictEqual(tabVal, "/skill:code-review ",
+        `Tab completed the skill row, got ${JSON.stringify(tabVal)}`);
+      assert.strictEqual(await page.$eval("#composer", (el) => document.activeElement === el), true,
+        "skill completion keeps focus in the composer (no focus move)");
+    }
+
+    console.error("[web-iv] send verbatim");
+    // the filled /skill:<name> form submits VERBATIM to the mirrored pane —
+    // the forced skill invocation is exactly what hand-typing in the pi TUI
+    // sends (byte-exact pane-side oracle), and the send closes the dropdown.
+    {
+      const from = paneFileOffset(paneFile);
+      await page.fill("#composer", "/skill:code-review ");
+      await page.press("#composer", "Enter");
+      const want = composerSendBytes("/skill:code-review ");
+      await waitFor(() => paneDelta(paneFile, from).length >= want.length, 5000,
+        "pane received the completed skill form");
+      bytesAre(paneDelta(paneFile, from), want,
+        "completed skill form submits verbatim (trailing space included)");
+      assert.strictEqual(await page.$eval("#composer", (el) => el.value), "",
+        "send clears the composer");
+    }
+
     // ---- stored-token re-login: a new page in the same context skips
     // /auth — init() verifies the stored token against the bridge and
     // goes straight to the app.
@@ -625,6 +733,10 @@ async function testHttp({ port, token, id, bin, pane, paneFile }) {
     assert(seededTpl && seededTpl.description === "Seeded template greet" && seededTpl.argumentHint === "[who]",
       "dropdown source: the seeded prompt template is served with frontmatter metadata");
     assert(list.some((c) => c.name === "model"), "dropdown source: the bridge's built-ins are in the list");
+    // feature 02 (Web IV): the seeded skill command rides the same list
+    const seededSkill = list.find((c) => c.name === "skill:code-review");
+    assert(seededSkill && seededSkill.argumentHint === "[request]" && seededSkill.description === "Review the changes",
+      "dropdown source: the seeded skill command is served (skill:<name>, frontmatter description, [request] hint)");
     assert(html.includes('id="cmds"'), "served page carries the autocomplete dropdown element");
     assert(html.includes("./commands.js"), "served page imports the autocomplete helpers (matchCommands/buildCompletion)");
     assert(html.includes("/api/commands"), "served page fetches the command list from the bridge");
@@ -666,14 +778,20 @@ try {
   // The command list the page's autocomplete fetches is seeded BEFORE the
   // bridge starts (the first /api/commands response seeds the bridge's TTL
   // cache): the extension manifest — the exact shape index.ts:writeManifest
-  // writes, i.e. the projection of the extension's registered commands — and
-  // one prompt template (pi 1.6.0 frontmatter: description + argument-hint).
+  // writes, i.e. the projection of the session's command list (the
+  // extension's registered commands + one skill command) — and one prompt
+  // template (pi 1.6.0 frontmatter: description + argument-hint).
   // The dropdown's list is then the bridge's REAL command list: manifest +
   // templates + built-ins, not a hardcoded fixture.
   fs.writeFileSync(path.join(testHome, ".pi", "mirror", "commands.json"), JSON.stringify({
     commands: [
       { name: "webext-opt", description: "Seeded extension optional-arg", argumentHint: "[target]" },
       { name: "webext-req", description: "Seeded extension required-arg", argumentHint: "<file>" },
+      // Feature 02 (Web IV): a skill command, in the exact manifest shape
+      // index.ts:writeManifest projects from pi.getCommands() — name
+      // `skill:<name>`, description from the skill's frontmatter, the
+      // optional-arg hint the extension projects for skills.
+      { name: "skill:code-review", description: "Review the changes", argumentHint: "[request]" },
     ],
   }, null, 2) + "\n");
   fs.mkdirSync(path.join(testHome, ".pi", "agent", "prompts"), { recursive: true });

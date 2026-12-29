@@ -227,6 +227,24 @@ function testCommands() {
   assert.strictEqual(buildCompletion({ name: "mirror-name", argumentHint: "<x>" }), "/mirror-name", "required arg: no trailing space");
   assert.strictEqual(buildCompletion({ name: "mirror-phone", argumentHint: "[WxH]" }), "/mirror-phone ", "optional arg: trailing space");
   assert.strictEqual(buildCompletion({ name: "quit", argumentHint: "" }), "/quit");
+  // Feature 02 ticket 03: the /skill: scope is a TESTED rule, not a side
+  // effect of name shapes: a `/skill:` token matches only `skill:`-named
+  // entries (case-insensitive prefix, the dropdown cap applies); a plain
+  // token matches NO skill entries (skills stay in their own namespace).
+  const skills = [
+    { name: "skill:code-review", description: "", argumentHint: "[request]" },
+    { name: "skill:grilling", description: "", argumentHint: "[request]" },
+  ];
+  const withSkills = [...all, ...skills];
+  assert.deepStrictEqual(matchCommands(withSkills, "/skill:"), skills,
+    "/skill: matches exactly the skill entries (plain commands stay out)");
+  assert.deepStrictEqual(matchCommands(withSkills, "/SKILL:GRI"), [skills[1]],
+    "/skill: filter is a case-insensitive name prefix");
+  assert.strictEqual(matchCommands(all, "/skill:").length, 0, "no skill rows from a skill-less list");
+  const nineSkills = Array.from({ length: 9 }, (_, i) => ({ name: `skill:s${i}`, description: "", argumentHint: "[request]" }));
+  assert.strictEqual(matchCommands(nineSkills, "/skill:").length, 8, "the /skill: dropdown stays capped at 8");
+  assert(buildCompletion({ name: "skill:code-review", argumentHint: "[request]" }).endsWith("skill:code-review "),
+    "skill completion: /skill:<name> + trailing space (free-text request follows)");
 }
 testCommands();
 
