@@ -434,9 +434,9 @@ pi</code></pre></li>
           bridge-restart survival, rename survival, <code>/new</code> single-entry,
           <code>quit</code> deregistration, <code>/mirror-start</code>/<code>/mirror-stop</code>
           share toggle. <strong>No manual checks are required before shipping extension
-          changes — the suite is the recorded check.</strong> Enforced in CI:
-          <code>.github/workflows/checks.yml</code> runs exactly this command on every
-          push/PR (+ <code>npm pack --dry-run</code> — the files-boundary proof). The tests
+          changes — the suite is the recorded check.</strong> There is no CI job
+          (<code>.github/workflows</code> removed) — run <code>npm run check</code> locally
+          (+ <code>npm pack --dry-run</code> — the files-boundary proof). The tests
           live in the repo-root <code>test/</code> dir, <strong>outside</strong> the
           package's <code>files</code> boundary (<code>index.ts</code>, <code>lib/</code>,
           <code>bridge/</code>, <code>mirror.json</code>) — a dev artifact, never shipped by
