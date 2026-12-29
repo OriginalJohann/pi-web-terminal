@@ -312,12 +312,17 @@ async function passwordFileState(): Promise<string> {
 }
 
 // ---- slash-command manifest (web composer autocomplete) ---------------------
-// The bridge's GET /api/commands needs the commands THIS extension registers.
-// pi runs in TUI mode (no RPC), so the manifest is written here at load time
-// as a projection of the very same objects `reg()` registers — no second
-// hardcoded list, no drift. Written atomically (temp + rename) so the bridge
-// never reads a half-written file; best-effort: on failure the extension
-// still works, the endpoint just lists no extension commands until next load.
+// The bridge's GET /api/commands serves the session's FULL command list —
+// extension commands, prompt templates, skill commands. pi runs in TUI mode
+// (no RPC), so the manifest is written by THIS extension from pi.getCommands()
+// — the very objects pi loaded, not a second hardcoded list. pi stubs action
+// methods during extension loading (getCommands throws there), so the write
+// happens in the session_start handler: "startup" is the load-time
+// projection; a later session_start in the same process (/new, /resume,
+// /fork, /reload) rewrites the same projection — idempotent. Written
+// atomically (temp + rename) so the bridge never reads a half-written file;
+// best-effort: on failure the extension still works, the endpoint falls
+// back to the standalone disk-derived list until next session_start.
 const MANIFEST_FILE = path.join(BRIDGE_STATE_DIR, "commands.json");
 
 export function buildManifest(
@@ -341,6 +346,27 @@ function writeManifest(entries: { name: string; description?: string; argumentHi
   } catch (e) {
     logBridgeFail(`manifest write FAILED (${String(e)})`);
   }
+}
+
+// The list API (pi.getCommands) carries NO argument hint — hints are
+// projected here: this extension's own commands keep the hints they
+// registered with (matched by name against the `reg()` recordings; pi's
+// list excludes TUI built-ins by design, so an unmatched extension entry
+// is impossible for a same-process pi); skill entries get the optional-arg
+// form [request] (the skill's argument is free text); prompt-template
+// entries get none (their hint metadata is not carried in this list —
+// the standalone fallback path still parses it from disk).
+function projectHints(
+  list: { name: string; description?: string; source?: string }[],
+  registered: { name: string; argumentHint?: string }[],
+) {
+  const reg = new Map(registered.map((r) => [r.name, r.argumentHint]));
+  return list.map((c) => {
+    let hint = "";
+    if (c.source === "extension") hint = reg.get(c.name) || "";
+    else if (c.source === "skill") hint = "[request]";
+    return { name: c.name, description: c.description, argumentHint: hint };
+  });
 }
 
 export default function (pi: ExtensionAPI) {
@@ -368,6 +394,12 @@ export default function (pi: ExtensionAPI) {
     // this machine mirrors, so the phone scrollback reaches it. Fire-and-
     // forget — it must not delay or break registration.
     void applyHistoryLimit(tmuxSocketPath());
+    // Command manifest (web composer autocomplete): project THIS session's
+    // full command list (pi.getCommands — extension commands, prompt
+    // templates, skills) into the manifest the bridge serves. Best-effort:
+    // on failure the bridge keeps the standalone disk-derived list.
+    try { writeManifest(projectHints(pi.getCommands() || [], registered)); }
+    catch (e) { logBridgeFail(`manifest write FAILED (${String(e)})`); }
     registerWithBridge(sessionFile, ctx.cwd, 30000, ctx);
     // self-healing: the bridge registry is in-memory (lost on bridge restart).
     // Idempotent re-register every 60s while this pi runs. Recreated on every
@@ -785,8 +817,4 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
-  // Load-time: project the registered commands into the install dir's
-  // .runtime/commands.json (BRIDGE_STATE_DIR) for the bridge's GET /api/commands
-  // (see writeManifest above).
-  writeManifest(registered);
 }
