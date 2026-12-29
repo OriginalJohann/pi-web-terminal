@@ -30,7 +30,20 @@ import { createRequire } from "node:module";
 // repo-root reference into the user home on the first test run).
 process.env.MIRROR_CONFIG_FILE = path.join(os.tmpdir(), `mirror-cfg-test-${process.pid}.json`);
 fs.rmSync(process.env.MIRROR_CONFIG_FILE, { force: true });
+// MIRROR_STATE_DIR is set ONLY around the factory import, then deleted:
+// the import runs the first-load migration, and without the seam its
+// source would be THIS checkout's live <root>/.runtime/commands.json —
+// every test run re-seeded the real ~/.pi/mirror/runtime/ (audited leak).
+// With the seam set, the migration is skipped entirely (the seam IS the
+// isolation: the test's writer/reader never see the live state). It must
+// be UNSET again after the import, because this file's reader paths key
+// off EXPLICIT home params, not the env: buildCommandList({home}) in the
+// pure testCommands() and the spawned bridge under MIRROR_HOME (whose
+// manifest/log defaults are <MIRROR_HOME>/.pi/mirror/… — the throwaway
+// testHome, never the real home).
+process.env.MIRROR_STATE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "bridgetest-state-"));
 const { buildManifest } = await import("../index.ts");
+delete process.env.MIRROR_STATE_DIR;
 // The test file lives outside the package, so a bare "ws" wouldn't resolve from
 // it. Resolve the package's dependency the normal way, rooted at the package:
 const requirePkgRoot = createRequire(new URL("../index.ts", import.meta.url));

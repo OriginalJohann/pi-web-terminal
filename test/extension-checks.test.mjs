@@ -182,6 +182,15 @@ async function main() {
   // The entry LOADS the config at import: throwaway file, never the real
   // ~/.pi/mirror (and the one-shot migration/seeding never fires here).
   process.env.MIRROR_CONFIG_FILE = path.join(os.tmpdir(), `extchecks-cfg-${process.pid}.json`);
+  // State dir likewise throwaway: without MIRROR_STATE_DIR the writer
+  // defaults to ~/.pi/mirror/runtime/ and migrates THIS checkout's live
+  // .runtime/commands.json into the real home on the first in-process load
+  // (audited leak: the test migrated live state + logged there). The first
+  // bridge above does not inherit this seam (spawned pre-import) — its
+  // registration assertions are manifest-independent; the restarted bridge
+  // reads the empty throwaway dir and falls back to the disk-derived list
+  // (no /api/commands assertion on either).
+  process.env.MIRROR_STATE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "extchecks-state-"));
 
   const { default: factory } = await import("../index.ts");
   const { createFakePi, makeContext } = await import("./fake-pi.mts");
