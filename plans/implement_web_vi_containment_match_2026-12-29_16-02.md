@@ -19,9 +19,11 @@ Seams (pre-agreed in the spec, grilling-with-docs 2026-12-29):
       `expectedMatchRows` → imported `matchCommands`)
 - [x] Comments reworded in `bridge/web/commands.js` and `bridge/web/index.html`
       (the served page imports the helper unchanged)
-- [x] `npm run check` green (the one documented gate)
-- [x] Commit to `home-repo-pi-web-terminal`
-- [ ] `code-review` skill on the work; commit fixes on top
+- [x] `npm run check` green (the one documented gate, exit 0)
+- [x] Commit to `home-repo-pi-web-terminal` (ead7264) + push
+- [x] `pi update --extensions` — installed clone reconciled 849979f -> ead7264
+      (installed `commands.js` verified to carry the containment rule)
+- [x] Code review (standards + spec axes): no fixes required
 
 Glossary "Match rule" entry (containment, avoid fuzzy/prefix) is already
 recorded in the working tree from the grilling session.
