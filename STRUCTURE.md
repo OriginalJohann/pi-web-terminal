@@ -10,8 +10,11 @@ pi-web-terminal/
 ├── HANDBOOK.html                 # User Handbook (setup, commands, testing)
 ├── GLOSSARY.md                   # domain language (mirror, phone mirror, handover, keep-alive, …)
 ├── docs/
-│   └── adr/
-│       └── 0001-typecheck-lint-gate.md   # "no build step" refined: verification gate, not build output
+│   ├── adr/
+│   │   └── 0001-typecheck-lint-gate.md   # "no build step" refined: verification gate, not build output
+│   └── research/
+│       ├── alternatives-to-tmux-mirroring_2026-12-29.md   # within-tmux alternatives to capture-pane polling (control mode, pipe-pane, PTY owners, pi RPC/SDK) — settled: control-mode client
+│       └── state-of-the-art-web-terminal-vs-tmux_2026-12-30.md   # SOTA web-terminal approaches vs tmux itself (direct PTY+WS, runbaypty, Zellij web client) — settled: keep tmux, control-mode now, watch runbaypty v1
 ├── .github/workflows/checks.yml  # CI: runs EXACTLY the one documented gate (`npm run check`, + `npm pack --dry-run` — the files-boundary proof) — the gate wiring
 ├── plans/                        # one file per task, timestamped snake_case (AGENTS rule) — historical record only
 ├── .scratch/                     # local issue-tracker lane (git-ignored)
