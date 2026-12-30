@@ -20,6 +20,9 @@
 //   PATCH  /sessions/:id       {shared}                    (127.0.0.1 only)
 //   DELETE /sessions/:id                                           (127.0.0.1 only)
 //   GET    /sessions           token auth, shared-only list
+//   POST   /offers             upsert file offer            (127.0.0.1 only, no auth)
+//   GET    /offers             token auth, offer list (the connect-time seed)
+//   GET    /offers/:id         token auth, the offered bytes (attachment)
 //   GET    /api/commands       token auth; slash-command list for the composer autocomplete
 //   WS     /stream?token=&session=  token auth; screen frames out, input in
 //
@@ -47,6 +50,7 @@ import { buildCommandList } from "./commands.mjs";
 import { findTmuxBin, tmuxExec } from "./tmux.mjs";
 import { initAuth, checkAuth, checkToken, resolveTokenFile } from "./auth.mjs";
 import { registry, broadcast, sessionPublic, sharedSessions, broadcastSessions, startCapture, stopCapture, deliverInitial, registerSession, rememberSharedState, seedFromTmux, startLivenessSweep, SCROLLBACK_LINES } from "./registry.mjs";
+import { offerFile, getOffer, listOffers, dropSession } from "./offers.mjs";
 
 // Port must be in networking.firewall.allowedTCPPorts on the NixOS host.
 const PORT = Number(process.env.MIRROR_PORT || 30840);
@@ -191,6 +195,7 @@ async function requestHandler(req, res) {
           // exists)
           console.log(`[bridge] DELETE ${id} (extension: /mirror stop or session_shutdown) — dropping registration`);
           registry.delete(id);
+          dropSession(id); // offer dies with the registration (Web VII)
           stopCapture(s, true); // registration gone: no future capture
           for (const ws of s.clients) if (ws.readyState === WebSocket.OPEN) ws.close(1000, "session deleted");
           broadcastSessions(); // left the shared list
@@ -223,6 +228,7 @@ async function requestHandler(req, res) {
       // liveness sweep would have dropped it anyway.
       try { await tmuxExec(s, ["kill-pane", "-t", s.tmuxTarget]); } catch {}
       registry.delete(closeId);
+      dropSession(closeId); // offer dies with the registration (Web VII)
       // the pane is (being) killed: tell the connected clients and stop the
       // capture loop (the capture loop would also detect the dead pane and
       // send {type:"closed"}, but we send it ourselves so it is prompt and
@@ -238,6 +244,54 @@ async function requestHandler(req, res) {
     if (req.method === "GET" && p === "/sessions") {
       if (!checkToken(req.socket.remoteAddress, url.searchParams.get("token")).ok) return sendJson(res, 401, { error: "bad token" });
       sendJson(res, 200, { sessions: sharedSessions() });
+      return;
+    }
+
+    // File offers (Web VII): the agent's offer pipeline. POST /offers is
+    // loopback-only like session registration (the extension is the only
+    // caller); the GETs are token-gated like GET /sessions (the phone holds
+    // the token; the file bytes are the session's content). Opaque ids only
+    // — the URL segment is never a path.
+    if (req.method === "POST" && p === "/offers" && isLoopback(req)) {
+      const body = JSON.parse(await readBody(req) || "{}");
+      if (!body.session || !registry.get(body.session))
+        return sendJson(res, 404, { error: "no such session" });
+      if (!body.path || typeof body.path !== "string")
+        return sendJson(res, 400, { error: "session and path required" });
+      // the caller sends the resolved (canonical) path; resolve again so a
+      // relative value can never land in a surprise dir
+      const r = offerFile({ session: body.session, path: path.resolve(body.path), name: typeof body.name === "string" && body.name ? body.name : path.basename(body.path) });
+      if (!r.ok)
+        return sendJson(res, r.reason === "file not found" ? 404 : r.reason.includes("offer size cap") ? 413 : 400, { error: r.reason });
+      sendJson(res, 200, { id: r.offer.id });
+      return;
+    }
+
+    if (req.method === "GET" && p === "/offers") {
+      if (!checkToken(req.socket.remoteAddress, url.searchParams.get("token")).ok) return sendJson(res, 401, { error: "bad token" });
+      sendJson(res, 200, { offers: listOffers() });
+      return;
+    }
+
+    const offerMatch = p.match(/^\/offers\/([^/]+)$/);
+    if (offerMatch && req.method === "GET") {
+      if (!checkToken(req.socket.remoteAddress, url.searchParams.get("token")).ok) return sendJson(res, 401, { error: "bad token" });
+      const o = getOffer(offerMatch[1]);
+      if (!o) return sendJson(res, 404, { error: "no such offer" });
+      // re-stat at serve time: the offer tracks the LIVE path — a file
+      // deleted/renamed after the offer is a 404 (no frozen copy is made)
+      let st;
+      try { st = fs.statSync(o.path); }
+      catch { return sendJson(res, 404, { error: "file not found" }); }
+      if (!st.isFile()) return sendJson(res, 404, { error: "file not found" });
+      const safeName = (o.name || path.basename(o.path)).replace(/[\r\n"]/g, "");
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-length": st.size,
+        "content-disposition": `attachment; filename="${safeName}"`,
+        "cache-control": "no-store",
+      });
+      fs.createReadStream(o.path).pipe(res);
       return;
     }
 

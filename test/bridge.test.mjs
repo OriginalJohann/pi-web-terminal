@@ -991,6 +991,174 @@ async function main() {
     assert(await waitFor(() => a.closed() !== null, 10000, "closed after remote close"), "stream reports closed after remote close");
   }
 
+  // ---- file offers (Web VII ticket 01): offer in, bytes out.
+  // A registration puts a regular file where the bridge serves it; any token
+  // holder downloads it. Loopback-only offer POST (same gate as session
+  // registration), opaque ids (never a path), re-stat at serve time.
+  // The /close test above may have deregistered idA (the non-loopback close):
+  // re-register it in keep-alive shape — the offer needs the REGISTRATION,
+  // not a live pane (the pane's bytes are not involved until serve time).
+  await reg(idA, { shared: false });
+  const offerDir = fs.mkdtempSync(path.join(os.tmpdir(), "mirror-offer-"));
+  const offerFile = path.join(offerDir, "HANDBOOK.html");
+  fs.writeFileSync(offerFile, "<html>offer bytes v1</html>");
+  const offerDirPath = path.join(offerDir, "subdir");
+  fs.mkdirSync(offerDirPath);
+  // The main test bridge runs with NO MIRROR_MAX_OFFER_MB: the default cap
+  // (100 MiB) is in effect. The env override is exercised on a dedicated
+  // cap-bridge below with a small cap (not a 100 MiB file).
+  const offer = (port2, body) => httpJson(port2, "POST", "/offers", body);
+  const offerList = (port2, tok) => httpJson(port2, "GET", `/offers${tok ? `?token=${tok}` : ""}`);
+  // seed shape: empty list before any offer (token-gated)
+  const listEmptyNoTok = await offerList(port);
+  assert(listEmptyNoTok.status === 401, "offer-list without token must be 401");
+  const listEmpty = await offerList(port, token);
+  assert(listEmpty.status === 200 && Array.isArray(listEmpty.json.offers) && listEmpty.json.offers.length === 0,
+    "offer-list is empty before any offer");
+  // offer: unknown session → 404; missing fields → 400
+  assert((await offer(port, { path: offerFile })).status === 404, "offer without session must be 404");
+  assert((await offer(port, { session: idA })).status === 400, "offer without path must be 400");
+  assert((await offer(port, { session: "pi:does-not-exist", path: offerFile })).status === 404,
+    "offer for an unregistered session must be 404");
+  // missing path and directory: distinct errors
+  const offerMissing = await offer(port, { session: idA, path: path.join(offerDir, "nope.html"), name: "nope.html" });
+  assert(offerMissing.status === 404, "offer of a missing path must be 404 (not found)");
+  const offerDirRes = await offer(port, { session: idA, path: offerDirPath, name: "subdir" });
+  assert(offerDirRes.status === 400 && /regular file/.test(offerDirRes.json.error),
+    "offer of a directory must be 400 'not a regular file' (distinct from not-found)");
+  // happy path: loopback offer POST → opaque id
+  const offerOk = await offer(port, { session: idA, path: offerFile, name: "HANDBOOK.html" });
+  assert(offerOk.status === 200 && typeof offerOk.json.id === "string" && offerOk.json.id.length > 0,
+    "loopback offer POST returns an opaque id");
+  assert(!/HANDBOOK|html|offer/.test(offerOk.json.id), "offer id is opaque (no path material)");
+  // re-offer of the same (session, path) REPLACES: same id, no duplicate row
+  const offerAgain = await offer(port, { session: idA, path: offerFile, name: "HANDBOOK.html" });
+  assert(offerAgain.status === 200 && offerAgain.json.id === offerOk.json.id,
+    "re-offer of the same (session, path) returns the SAME id (replace, no duplicate row)");
+  // offer-list shape: id / name / size / offeredAt / session
+  const listOne = await offerList(port, token);
+  assert(listOne.status === 200 && listOne.json.offers.length === 1,
+    "offer-list has exactly one row after the offer (replace did not duplicate)");
+  const row = listOne.json.offers[0];
+  assert.strictEqual(row.id, offerOk.json.id, "row carries the offer id");
+  assert.strictEqual(row.name, "HANDBOOK.html", "row carries the display name");
+  assert.strictEqual(row.size, fs.statSync(offerFile).size, "row carries the file size");
+  assert.strictEqual(row.session, idA, "row carries the offering session");
+  assert(typeof row.offeredAt === "string" && row.offeredAt.length > 0, "row carries the offered-at time");
+  // token-gated file GET: the bytes, attachment disposition (opaque id only,
+  // the URL carries no path)
+  const fileNoTok = await fetch(`http://127.0.0.1:${port}/offers/${offerOk.json.id}`);
+  assert(fileNoTok.status === 401, "file GET without token must be 401");
+  const fileBadTok = await fetch(`http://127.0.0.1:${port}/offers/${offerOk.json.id}?token=definitely-wrong`);
+  assert(fileBadTok.status === 401, "file GET with wrong token must be 401");
+  const fileUnknown = await fetch(`http://127.0.0.1:${port}/offers/does-not-exist?token=${token}`);
+  assert(fileUnknown.status === 404, "file GET with unknown id must be 404 (no path in the URL)");
+  const fileRes = await fetch(`http://127.0.0.1:${port}/offers/${offerOk.json.id}?token=${token}`);
+  assert(fileRes.status === 200, "file GET with token serves the file");
+  assert.strictEqual(await fileRes.text(), "<html>offer bytes v1</html>", "served bytes are the offered file's bytes");
+  assert((fileRes.headers.get("content-disposition") || "").includes("attachment"),
+    "file GET sends attachment disposition");
+  // replace semantics end-to-end: fresh bytes under the SAME id
+  fs.writeFileSync(offerFile, "<html>offer bytes v2</html>");
+  const offerReplace = await offer(port, { session: idA, path: offerFile, name: "HANDBOOK.html" });
+  assert(offerReplace.json.id === offerOk.json.id, "replace keeps the id");
+  const fileRes2 = await fetch(`http://127.0.0.1:${port}/offers/${offerOk.json.id}?token=${token}`);
+  assert.strictEqual(await fileRes2.text(), "<html>offer bytes v2</html>", "re-offer serves the fresh bytes (latest win)");
+  // re-stat at serve time: a file deleted/renamed AFTER the offer 404s
+  // (the offer above already exists; the rename must not disturb it)
+  fs.renameSync(offerFile, offerFile + ".renamed");
+  const fileGone = await fetch(`http://127.0.0.1:${port}/offers/${offerOk.json.id}?token=${token}`);
+  assert(fileGone.status === 404, "file renamed after the offer must 404 (re-stat at serve time)");
+  // ...and offering the gone path now is "file not found" (distinct from
+  // the over-cap and not-regular-file refusals)
+  assert((await offer(port, { session: idA, path: offerFile, name: "HANDBOOK.html" })).status === 404,
+    "offering a gone path must be 404");
+  // cascade: deregistering a pane drops ITS offers (and only its own) —
+  // two throwaway registrations, so the assertion is independent of idA
+  // (whose pane is dead on the non-loopback-close path and could be swept)
+  const offId = "pi:offer-a";
+  const offId2 = "pi:offer-b";
+  const offFile = path.join(offerDir, "cascade.txt");
+  const offFile2 = path.join(offerDir, "cascade2.txt");
+  fs.writeFileSync(offFile, "cascade bytes");
+  fs.writeFileSync(offFile2, "cascade2 bytes");
+  await httpJson(port, "POST", "/sessions", { id: offId, tmuxTarget: paneA, name: "offer-a", cwd: "/", tmuxSocket: socketPath });
+  await httpJson(port, "POST", "/sessions", { id: offId2, tmuxTarget: paneA, name: "offer-b", cwd: "/", tmuxSocket: socketPath });
+  const offerCascade = await offer(port, { session: offId, path: offFile, name: "cascade.txt" });
+  assert(offerCascade.status === 200, "first session's offer lands");
+  const offerCascade2 = await offer(port, { session: offId2, path: offFile2, name: "cascade2.txt" });
+  assert(offerCascade2.status === 200, "second session's offer lands");
+  const listTwo = await offerList(port, token);
+  assert(listTwo.json.offers.some((o) => o.session === offId) && listTwo.json.offers.some((o) => o.session === offId2),
+    "offer-list carries both sessions' offers");
+  assert((await httpJson(port, "DELETE", `/sessions/${encodeURIComponent(offId2)}`)).status === 200);
+  const listAfterDel = await offerList(port, token);
+  assert(!listAfterDel.json.offers.some((o) => o.session === offId2),
+    "deregistering a pane drops that pane's offers (cascade)");
+  assert(listAfterDel.json.offers.some((o) => o.session === offId),
+    "the cascade drops only the deregistered pane's offers");
+  const fileAfterDel = await fetch(`http://127.0.0.1:${port}/offers/${offerCascade2.json.id}?token=${token}`);
+  assert(fileAfterDel.status === 404, "a cascaded offer no longer serves (unknown id)");
+  assert((await httpJson(port, "DELETE", `/sessions/${encodeURIComponent(offId)}`)).status === 200);
+  // offer size cap: default 100 MiB applies with NO env (this bridge);
+  // a 1 MiB file is far under it → accepted (a 100 MiB file is not allocated).
+  const capFile = path.join(offerDir, "cap-1mb.bin");
+  fs.writeFileSync(capFile, Buffer.alloc(1024 * 1024, 1));
+  const offerCapOk = await offer(port, { session: idA, path: capFile, name: "cap-1mb.bin" });
+  assert(offerCapOk.status === 200, "1 MiB file is under the default 100 MiB cap (no config)");
+  // non-loopback offer POST is rejected (same gate as session registration),
+  // same skip convention as the other non-loopback tests
+  const lanIp2 = (Object.values(os.networkInterfaces()).flat()
+    .filter((i) => i.family === "IPv4" && !i.internal).map((i) => i.address))[0];
+  if (lanIp2) {
+    const beforeCount = (await offerList(port, token)).json.offers.length;
+    const lanOffer = await fetch(`http://${lanIp2}:${port}/offers`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ session: idA, path: capFile, name: "cap-1mb.bin" }),
+      signal: AbortSignal.timeout(5000),
+    }).then((r) => r.status);
+    assert(lanOffer === 404, "non-loopback offer POST is rejected (loopback-only gate)");
+    const afterCount = (await offerList(port, token)).json.offers.length;
+    assert(afterCount === beforeCount, "non-loopback offer created no offer row");
+  }
+  // dedicated cap bridge: the env override changes the cap (small cap, small
+  // file — never a 100 MiB allocation); malformed/absent values fall back to
+  // the 100 MiB default (a 1 MiB file passes a 512 KiB cap and NOT a 0.5 MiB
+  // one, so the env value is what decides)
+  const capPort = await freePort();
+  const capBig = path.join(offerDir, "cap-2mb.bin");
+  fs.writeFileSync(capBig, Buffer.alloc(2 * 1024 * 1024, 2));
+  for (const [env, what] of [[{ MIRROR_MAX_OFFER_MB: "1" }, "1 MiB cap"], [{ MIRROR_MAX_OFFER_MB: "0" }, "malformed cap -> default"], [{ MIRROR_MAX_OFFER_MB: "not-a-number" }, "malformed cap -> default"]]) {
+    const capProc = spawn(process.execPath, [SERVER], {
+      env: { ...process.env, MIRROR_PORT: String(capPort), MIRROR_TOKEN_FILE: tokenFile, MIRROR_HOME: testHome, MIRROR_AUTH_LOCK_MS: "200", MIRROR_HISTORY_LIMIT: "200", ...env },
+      stdio: ["ignore", "inherit", "inherit"],
+    });
+    let capUp = false;
+    for (let i = 0; i < 50 && !capUp; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      capUp = (await fetch(`http://127.0.0.1:${capPort}/healthz`).catch(() => null))?.ok === true;
+    }
+    assert(capUp, "cap bridge did not start");
+    // a fresh bridge start has NO offers (in-memory, no persistence): the
+    // offers on the main bridge must not leak into this one
+    const capList = await offerList(capPort, token);
+    assert(capList.status === 200 && capList.json.offers.length === 0, "fresh bridge start has no offers (in-memory)");
+    const capReg = await httpJson(capPort, "POST", "/sessions", { id: idA, tmuxTarget: paneA, name: "cap-test", cwd: "/", tmuxSocket: socketPath });
+    assert(capReg.status === 200, "cap bridge registration ok");
+    const capRes = await offer(capPort, { session: idA, path: capBig, name: "cap-2mb.bin" });
+    const expectOver = Number(env.MIRROR_MAX_OFFER_MB) === 1;
+    if (expectOver) {
+      assert(capRes.status === 413, `a 2 MiB file over the ${what} must be 413`);
+      assert(/1\s*MiB/.test(capRes.json.error), "over-cap error names the cap in MiB");
+    } else {
+      assert(capRes.status === 200, `a 2 MiB file is under the ${what}`);
+    }
+    capProc.kill("SIGTERM");
+    await new Promise((r) => capProc.on("exit", r));
+  }
+  fs.rmSync(offerDir, { recursive: true, force: true });
+  console.error("[test] file offers verified (offer in, bytes out)");
+
   // ---- liveness sweep keeps LIVE sessions (30 s interval). A live session
   // registered now must still be registered after one sweep cycle — the sweep
   // must only drop dead panes. (Verified on tmux 3.8 that
