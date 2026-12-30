@@ -40,14 +40,14 @@ pinned seam #1; no new seams)
 
 ## Checkboxes
 
-- [ ] loopback offer POST → opaque id; re-offer of same (session, path) → SAME id (replace)
-- [ ] non-loopback offer POST rejected (loopback-only gate)
-- [ ] directory + missing-path offers refused with distinct errors
-- [ ] cap: default 100 applies with no config; env override changes it (small cap, small file)
-- [ ] token-gated file GET serves bytes + attachment; wrong/missing token rejected; unknown id → 404 (no path in URL)
-- [ ] file deleted/renamed after the offer → 404 on download (re-stat at serve time)
-- [ ] offer-list GET shape (id/name/size/offeredAt/session), token-gated, empty before any offer
-- [ ] deregister drops that pane's offers; fresh bridge start has none (in-memory)
-- [ ] full suite green (`npm run check`)
+- [x] loopback offer POST → opaque id; re-offer of same (session, path) → SAME id (replace)
+- [x] non-loopback offer POST rejected (loopback-only gate)
+- [x] directory + missing-path offers refused with distinct errors
+- [x] cap: default 100 applies with no config; env override changes it (small cap, small file)
+- [x] token-gated file GET serves bytes + attachment; wrong/missing token rejected; unknown id → 404 (no path in URL)
+- [x] file deleted/renamed after the offer → 404 on download (re-stat at serve time)
+- [x] offer-list GET shape (id/name/size/offeredAt/session), token-gated, empty before any offer
+- [x] deregister drops that pane's offers; fresh bridge start has none (in-memory)
+- [x] full suite green (`npm run check`)
 
-## Status: in progress
+## Status: done

@@ -41,7 +41,7 @@ pi-web-terminal/
     ├── nerdfont.woff2 / nerdfont-bold.woff2   # bundled Nerd Font (pi TUI glyphs, no system fonts)
     ├── server.mjs            # HTTP router + /stream WS wiring + lifecycle (listen/TLS, shutdown, startup validation). Imports the split modules below; the entry point.
     ├── auth.mjs              # shared secret (token file, mtime-cached — live changes picked up without restart) + /auth rate limiting (initAuth/currentSecret/checkAuth)
-    ├── registry.mjs          # session registry Map + per-session capture loop + fan-out (broadcast/broadcastSessions) + liveness sweep (startLivenessSweep); scrollback cap SCROLLBACK_LINES from MIRROR_HISTORY_LIMIT
+    ├── registry.mjs          # session registry Map + per-session capture loop + fan-out (broadcast/broadcastSessions/broadcastFiles — the {type:"files"} offer-list frame, Web VII ticket 02) + liveness sweep (startLivenessSweep; sweep drop also drops the offers and pushes the files frame); scrollback cap SCROLLBACK_LINES from MIRROR_HISTORY_LIMIT
     ├── offers.mjs            # in-memory file-offer registry (Web VII): offer in, bytes out — opaque ids, (session, resolved path) replace-on-re-offer, per-registration cascade (dropSession), offer size cap MIRROR_MAX_OFFER_MB (default 100, absent/malformed → 100) enforced at offer time; offers die with the registration, in-memory only
     ├── config.mjs            # user-config reader: loadConfig/resolveExtDir/resolveConfigFile — authoritative file in the user-state dir (next to the shared secret); first load where it is absent: migrate an old-location (package-root) mirror.json once, or seed the built-in defaults (defaults on absent/malformed, never throws); the extension is the only caller, passes values to the bridge as env
     ├── log.mjs               # bridge.log ownership: console.* redirect to append stream + ISO-UTC timestamp on every line + 1 MB rotation to bridge.log.1 (MIRROR_LOG_FILE override); imported first so redirection is active at load; MIRROR_LOGGING=0 disables all file logging
@@ -53,7 +53,7 @@ pi-web-terminal/
         ├── manifest.json     # PWA manifest (installable home-screen app; standalone, #0b0e14, icon.svg)
         ├── icon.svg          # PWA icon + favicon (dark tile, terminal-green π, mirror arrow)
         ├── commands.js       # pure client autocomplete helpers (matchCommands/buildCompletion), shared with tests
-        ├── frames.js         # pure client WS frame-kind discriminator (classifyFrame), shared with tests
+        ├── frames.js         # pure client WS frame-kind discriminator (classifyFrame; CONTROL_TYPES = size|closed|sessions|files), shared with tests
         └── xterm.js / xterm.css   # vendored xterm 5.3.0 (no CDN — LAN-only product)
 ```
 

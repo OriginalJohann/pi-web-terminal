@@ -16,6 +16,7 @@ import path from "node:path";
 import { WebSocket } from "ws";
 import { normalizeScreen, diffScreen } from "./screen.mjs";
 import { tmuxExec } from "./tmux.mjs";
+import { listOffers, dropSession } from "./offers.mjs";
 
 const CAPTURE_INTERVAL_MS = 150;
 
@@ -102,6 +103,17 @@ export function sharedSessions() {
 }
 export function broadcastSessions() {
   const frame = JSON.stringify({ type: "sessions", sessions: sharedSessions() });
+  for (const s of registry.values()) broadcast(s, frame);
+}
+
+// The full offer list (same shape as GET /offers). Broadcast to every client
+// of EVERY session whenever an offer changes — the session-list pattern, not
+// per offering session: the phone on session X must learn that session Y
+// offered a file (the client filters to its open stream; ticket 04 builds
+// that handling, until then the frame is inert ANSI to a client whose
+// whitelist predates ticket 02).
+export function broadcastFiles() {
+  const frame = JSON.stringify({ type: "files", offers: listOffers() });
   for (const s of registry.values()) broadcast(s, frame);
 }
 
@@ -427,9 +439,11 @@ export function startLivenessSweep(reg, tmux) {
         // clients (their capture loop may have already reported the death,
         // but the sweep is the backstop)
         reg.delete(s.id);
+        dropSession(s.id); // the offers die with the registration (Web VII)
         stopCapture(s, true); // pane dead: no future capture
         for (const ws of s.clients) if (ws.readyState === WebSocket.OPEN) ws.close(1000, "tmux session ended");
         broadcastSessions();
+        broadcastFiles(); // the dropped session's offers are gone
         console.log(`[bridge] dropped dead session ${s.id}`);
       }
     }

@@ -79,3 +79,18 @@ The composer-autocomplete filter applied to the first token —
 case-insensitive substring containment on the command name, capped at 8
 rows, list order.
 _Avoid_: fuzzy (that is subsequence matching), prefix (the retired v1 rule)
+
+**File offer**:
+A file a pane has made downloadable on its mirror. A property of the
+registration: it lives and dies with the pane's current pi session
+(`/new`, `/resume`, `/fork`, quit, `/reload`, pane death, bridge restart),
+and re-offering the same resolved path replaces it (latest bytes win).
+Directories cannot be offered; size is bounded by the **offer size cap**.
+_Avoid_: upload (that would be phone→agent, a non-goal), share (pane
+*visibility*, not file transfer), attachment (a browser mechanic, not the
+domain)
+
+**Offer size cap**:
+The maximum size at which the bridge will accept a **file offer** —
+`maxOfferMb` in the user config, default 100 MiB, enforced at offer time.
+_Avoid_: upload limit, download limit

@@ -49,7 +49,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import { buildCommandList } from "./commands.mjs";
 import { findTmuxBin, tmuxExec } from "./tmux.mjs";
 import { initAuth, checkAuth, checkToken, resolveTokenFile } from "./auth.mjs";
-import { registry, broadcast, sessionPublic, sharedSessions, broadcastSessions, startCapture, stopCapture, deliverInitial, registerSession, rememberSharedState, seedFromTmux, startLivenessSweep, SCROLLBACK_LINES } from "./registry.mjs";
+import { registry, broadcast, sessionPublic, sharedSessions, broadcastSessions, broadcastFiles, startCapture, stopCapture, deliverInitial, registerSession, rememberSharedState, seedFromTmux, startLivenessSweep, SCROLLBACK_LINES } from "./registry.mjs";
 import { offerFile, getOffer, listOffers, dropSession } from "./offers.mjs";
 
 // Port must be in networking.firewall.allowedTCPPorts on the NixOS host.
@@ -199,6 +199,7 @@ async function requestHandler(req, res) {
           stopCapture(s, true); // registration gone: no future capture
           for (const ws of s.clients) if (ws.readyState === WebSocket.OPEN) ws.close(1000, "session deleted");
           broadcastSessions(); // left the shared list
+          broadcastFiles(); // the dropped session's offers are gone
         }
         sendJson(res, 200, { ok: true });
         return;
@@ -237,6 +238,7 @@ async function requestHandler(req, res) {
       stopCapture(s, true); // pane being killed
       for (const ws of s.clients) if (ws.readyState === WebSocket.OPEN) ws.close(1000, "tmux session ended");
       broadcastSessions(); // session left the shared list
+      broadcastFiles(); // the killed session's offers are gone
       sendJson(res, 200, { ok: true });
       return;
     }
@@ -263,6 +265,8 @@ async function requestHandler(req, res) {
       const r = offerFile({ session: body.session, path: path.resolve(body.path), name: typeof body.name === "string" && body.name ? body.name : path.basename(body.path) });
       if (!r.ok)
         return sendJson(res, r.reason === "file not found" ? 404 : r.reason.includes("offer size cap") ? 413 : 400, { error: r.reason });
+      broadcastFiles(); // offer or replace (re-offer keeps the id): the
+      // {type:"files"} frame carries the full list to every client (Web VII)
       sendJson(res, 200, { id: r.offer.id });
       return;
     }

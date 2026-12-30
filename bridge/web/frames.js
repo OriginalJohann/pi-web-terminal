@@ -12,7 +12,12 @@
 // Content can never distinguish a real control frame from a typed one, so
 // the handled-type whitelist is the only sound discriminator.
 
-export const CONTROL_TYPES = ["size", "closed", "sessions"];
+// `files` (Web VII ticket 02): the full offer list, fanned out to every
+// connected client of every session; the client filters it to its open
+// stream (ticket 04 builds that handling — until a client's whitelist
+// accepts the kind, the frame is inert ANSI, the protocol's existing
+// safety property).
+export const CONTROL_TYPES = ["size", "closed", "sessions", "files"];
 
 export function classifyFrame(str) {
   if (!str.startsWith("{")) return "ansi";

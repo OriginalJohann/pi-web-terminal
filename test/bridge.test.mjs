@@ -127,19 +127,23 @@ const httpJson = (port, method, p, body) =>
 // accumulated frame content (frames carry cursor-move CSI codes, so compare
 // against raw substrings of what the pane echoes). sessions() is the
 // accumulated shared-session list from {type:"sessions"} frames (the push
-// that replaced the web UI's 10 s poll).
+// that replaced the web UI's 10 s poll); files() is the offer list from
+// {type:"files"} frames (Web VII ticket 02: the full offer list on every
+// offer, replace and drop — the phone's live offer state).
 function stream(port, token, id) {
   const w = new WebSocket(`ws://127.0.0.1:${port}/stream?token=${token}&session=${encodeURIComponent(id)}`);
   let buf = "";
   let size = null;
   let closedMsg = null;
   let sessions = null;
+  let files = null;
   const client = {
     w,
     text: () => buf,
     size: () => size,
     closed: () => closedMsg,
     sessions: () => sessions,
+    files: () => files,
   };
   w.on("message", (d) => {
     const s = d.toString();
@@ -148,6 +152,7 @@ function stream(port, token, id) {
       if (m.type === "size") size = m;
       if (m.type === "closed") closedMsg = m.reason;
       if (m.type === "sessions") sessions = m.sessions;
+      if (m.type === "files") files = m.offers;
       return;
     }
     buf += s;
@@ -289,11 +294,31 @@ function testFrames() {
   assert.strictEqual(classifyFrame('{"type":"size","cols":80,"rows":24}'), "control", "size frame is control");
   assert.strictEqual(classifyFrame('{"type":"closed","reason":"x"}'), "control", "closed frame is control");
   assert.strictEqual(classifyFrame('{"type":"sessions","sessions":[]}'), "control", "sessions frame is control");
+  assert.strictEqual(classifyFrame('{"type":"files","offers":[]}'), "control", "files frame is control (Web VII ticket 02)");
   assert.strictEqual(classifyFrame("\x1b[1;1Hhello\x1b[K"), "ansi", "ESC-prefixed screen frame is ANSI");
   assert.strictEqual(classifyFrame('{"type":"key","key":"tab"}'), "ansi", "typed-verbatim JSON string stays ANSI (frame KIND is the discriminator, not content)");
   assert.strictEqual(classifyFrame("plain text line"), "ansi", "plain text is ANSI");
   assert.strictEqual(classifyFrame("{"), "ansi", "unterminated { frame is ANSI (never crash the stream)");
   assert.strictEqual(classifyFrame("{}"), "ansi", "JSON object without a string type is ANSI");
+  // Pre-ticket inertness (the property the ticket ships against): a client
+  // whose whitelist predates ticket 02 (size/closed/sessions — the
+  // pre-ticket CONTROL_TYPES) classifies the `files` frame as inert ANSI
+  // screen content. Replicated here with the classifier's algorithm and the
+  // OLD list — asserting through the shared helper, no client change: until
+  // the whitelist gains `files`, the frame is harmless in every frame kind
+  // shipped before this ticket.
+  const PRE_TICKET_TYPES = ["size", "closed", "sessions"];
+  const preTicket = (str) => {
+    if (!str.startsWith("{")) return "ansi";
+    try {
+      const m = JSON.parse(str);
+      if (m && typeof m.type === "string" && PRE_TICKET_TYPES.includes(m.type)) return "control";
+    } catch {}
+    return "ansi";
+  };
+  assert.strictEqual(preTicket('{"type":"files","offers":[{"id":"x","name":"a","size":1,"offeredAt":"t","session":"s"}]}'), "ansi",
+    "pre-ticket whitelist treats the files frame as inert screen content");
+  assert.strictEqual(preTicket('{"type":"size","cols":80,"rows":24}'), "control", "pre-ticket whitelist unchanged for size");
 }
 testFrames();
 
@@ -1045,6 +1070,98 @@ async function main() {
   assert.strictEqual(row.size, fs.statSync(offerFile).size, "row carries the file size");
   assert.strictEqual(row.session, idA, "row carries the offering session");
   assert(typeof row.offeredAt === "string" && row.offeredAt.length > 0, "row carries the offered-at time");
+  // ---- {type:"files"} frame (Web VII ticket 02): the phone learns about
+  // offers live. The FULL list (same shape as the offer-list GET) is fanned
+  // out to every connected client of EVERY session (the session-list pattern,
+  // not per offering session) on every offer, replace and drop. Two clients
+  // on two DIFFERENT sessions: an offer on one must reach the other (global
+  // fan-out — the client filters to its open stream itself, ticket 04).
+  // Throwaway registrations: idA's offer from the happy path above is still
+  // live (the happy path is the offer the whole file-GET section below
+  // tests), so the assertions track RELATIVE counts from a baseline; the
+  // frame test offers its OWN file — the frame must not disturb offerFile.
+  const filesReg1 = "pi:files-a";
+  const filesReg2 = "pi:files-b";
+  // Throwaway registrations point at the LIVE pane (not an id-derived
+  // target): the capture loop would tear a stream down for a dead target,
+  // and this block tests the frame, not the capture.
+  const filesReg = (id) => httpJson(port, "POST", "/sessions",
+    { id, tmuxTarget: paneA, name: id, cwd: "/", tmuxSocket: socketPath, shared: false });
+  await filesReg(filesReg1);
+  await filesReg(filesReg2);
+  const filesA = await stream(port, token, filesReg1);
+  const filesB = await stream(port, token, filesReg2);
+  const filesOf = (c) => c.files() || [];
+  const file2 = path.join(offerDir, "SECOND.txt");
+  fs.writeFileSync(file2, "second offer bytes");
+  // The frame test offers its OWN file (offerFile is under test by the
+  // serve-time assertions around this block — the frame must not disturb it):
+  // fresh bytes are written once; the replace step rewrites it.
+  const frameFile = path.join(offerDir, "FRAME.html");
+  fs.writeFileSync(frameFile, "<html>frame push v1</html>");
+  // The full list already holds one row (idA's offer from the happy path
+  // above — its path was renamed away for the re-stat test, but the offer
+  // row lives until the registration dies): the frame carries EVERY row,
+  // so the assertions track relative counts from that baseline.
+  const baseCount = (await offerList(port, token)).json.offers.length;
+  // offer: both clients receive the full list — including the client of the
+  // NON-offering session (global fan-out)
+  const offerB = await offer(port, { session: filesReg1, path: frameFile, name: "FRAME.html" });
+  assert(offerB.status === 200, "offer on the first session lands");
+  assert(
+    await waitFor(() => filesOf(filesB).some((o) => o.id === offerB.json.id), 5000, "files frame on the offering client"),
+    "offering session's client receives the files frame on offer",
+  );
+  assert(
+    await waitFor(() => filesOf(filesA).some((o) => o.id === offerB.json.id), 5000, "files frame on the other client"),
+    "the files frame is fanned out globally (a client of the OTHER session receives it)",
+  );
+  assert(
+    await waitFor(() => filesOf(filesA).length === baseCount + 1 && filesOf(filesB).length === baseCount + 1,
+      5000, "files frame full list"),
+    "the frame carries the full list (the baseline rows plus the new one)",
+  );
+  const offeredRow = filesOf(filesA).find((o) => o.id === offerB.json.id);
+  assert.strictEqual(offeredRow.session, filesReg1, "frame row carries the offering session");
+  assert.strictEqual(offeredRow.size, fs.statSync(frameFile).size, "frame row carries the file size");
+  // replace: re-offer (same id) re-emits the frame with the fresh size
+  fs.writeFileSync(frameFile, "<html>frame push v3 — longer than v1</html>");
+  const offerB2 = await offer(port, { session: filesReg1, path: frameFile, name: "FRAME.html" });
+  assert(offerB2.json.id === offerB.json.id, "replace keeps the offer id (no duplicate row)");
+  const sizeV3 = fs.statSync(frameFile).size;
+  assert(
+    await waitFor(() => filesOf(filesA).length === baseCount + 1
+      && filesOf(filesA).find((o) => o.id === offerB.json.id).size === sizeV3
+      && filesOf(filesB).length === baseCount + 1
+      && filesOf(filesB).find((o) => o.id === offerB.json.id).size === sizeV3,
+      5000, "files frame on replace"),
+    "replace re-emits the frame with the fresh size, still one row for the id",
+  );
+  // second session offers too: the list accumulates (full list, both rows)
+  const offerA = await offer(port, { session: filesReg2, path: file2, name: "SECOND.txt" });
+  assert(
+    await waitFor(() => filesOf(filesA).length === baseCount + 2 && filesOf(filesB).length === baseCount + 2
+      && filesOf(filesA).some((o) => o.id === offerA.json.id && o.session === filesReg2),
+      5000, "files frame with two rows"),
+    "the frame carries the full list (both sessions' offers, second row on the second session)",
+  );
+  // drop: deregistering a session re-emits the list WITHOUT its offers
+  // (cascade + push in one event; the other session's row survives)
+  assert((await httpJson(port, "DELETE", `/sessions/${encodeURIComponent(filesReg1)}`)).status === 200);
+  // the dropped session's own client is closed with the registration, so the
+  // shrink is asserted on the SURVIVING session's client (filesB)
+  assert(
+    await waitFor(() => filesOf(filesB).length === baseCount + 1
+      && !filesOf(filesB).some((o) => o.id === offerB.json.id),
+      5000, "files frame on drop"),
+    "deregister re-emits the frame with the dropped session's offers gone (the other session's row survives)",
+  );
+  filesA.w.close(); filesB.w.close();
+  assert((await httpJson(port, "DELETE", `/sessions/${encodeURIComponent(filesReg2)}`)).status === 200);
+  // both registrations are gone now: their offers cascaded away, the list
+  // is back at the baseline (idA's row only)
+  assert((await offerList(port, token)).json.offers.length === baseCount,
+    "after the block, the list is back at the baseline (cascade dropped both registrations' offers)");
   // token-gated file GET: the bytes, attachment disposition (opaque id only,
   // the URL carries no path)
   const fileNoTok = await fetch(`http://127.0.0.1:${port}/offers/${offerOk.json.id}`);
@@ -1091,6 +1208,8 @@ async function main() {
   const listTwo = await offerList(port, token);
   assert(listTwo.json.offers.some((o) => o.session === offId) && listTwo.json.offers.some((o) => o.session === offId2),
     "offer-list carries both sessions' offers");
+  assert(listTwo.json.offers.length === 3,
+    "offer-list has exactly the three live offers (the two cascade rows + idA's happy-path row — the files-frame block above ended back at the baseline)");
   assert((await httpJson(port, "DELETE", `/sessions/${encodeURIComponent(offId2)}`)).status === 200);
   const listAfterDel = await offerList(port, token);
   assert(!listAfterDel.json.offers.some((o) => o.session === offId2),
@@ -1158,6 +1277,67 @@ async function main() {
   }
   fs.rmSync(offerDir, { recursive: true, force: true });
   console.error("[test] file offers verified (offer in, bytes out)");
+
+  // pane death (the liveness-sweep drop point): an offer dies when its
+  // registration's PANE dies hard — the sweep drops the registration AND
+  // pushes the {type:"files"} frame with the offer gone (offers live behind
+  // the same lifecycle points that drop the registration; the sweep is one
+  // of them). One full sweep cycle (30 s interval) is waited, same as the
+  // sweep tests below.
+  // Self-contained: two FRESH sessions on this test's tmux socket — the
+  // dying one and a live watcher — each registered under a FIXED id (a
+  // pane-derived id would collide across a mid-test tmux-server restart: a
+  // fresh server hands out %0 again, which is idA) with its OWN pane as
+  // target. The dying one is registered FIRST: the sweep iterates in
+  // registration order and drops one session per iteration, so even if the
+  // socket's whole server is already gone, the dying registration is
+  // dropped (and its {type:"files"} frame pushed) before the watcher's
+  // clients are closed — the watcher receives the frame either way.
+  const fsweepDie = "pi:fs-die";
+  const fsweepLive = "pi:fs-live";
+  await tmux(bin, "new-session", "-d", "-s", "fsweep-die", "-x", "80", "-y", "24", "cat");
+  await tmux(bin, "new-session", "-d", "-s", "fsweep-live", "-x", "80", "-y", "24", "cat");
+  const fsweepDiePane = (await tmux(bin, "list-panes", "-t", "fsweep-die", "-F", "#{pane_id}")).stdout.trim().split("\n")[0];
+  const fsweepLivePane = (await tmux(bin, "list-panes", "-t", "fsweep-live", "-F", "#{pane_id}")).stdout.trim().split("\n")[0];
+  const fsweepReg = (id, pane) => httpJson(port, "POST", "/sessions",
+    { id, tmuxTarget: pane, name: id, cwd: "/", tmuxSocket: socketPath, shared: false });
+  await fsweepReg(fsweepDie, fsweepDiePane);
+  await fsweepReg(fsweepLive, fsweepLivePane);
+  const fsweepClient = await stream(port, token, fsweepLive);
+  // the cap section above rmSync'd offerDir; recreate it for this file
+  fs.mkdirSync(offerDir, { recursive: true });
+  const fsweepFile = path.join(offerDir, "sweep.txt");
+  fs.writeFileSync(fsweepFile, "sweep offer bytes");
+  const offerSweep = await offer(port, { session: fsweepDie, path: fsweepFile, name: "sweep.txt" });
+  assert(offerSweep.status === 200, "sweep-test offer lands");
+  // the watcher (a different session) sees the offer appear: global fan-out
+  assert(
+    await waitFor(() => (fsweepClient.files() || []).some((o) => o.id === offerSweep.json.id),
+    5000, "files frame with the new offer"),
+    "the offer frame reaches the non-offering session's client",
+  );
+  await tmuxAlive(bin, "kill-session", "-t", "fsweep-die"); // pane dead: only the sweep drops it
+  assert(
+    await waitFor(async () => (await httpJson(port, "GET", `/sessions/${encodeURIComponent(fsweepDie)}`)).status === 404,
+      35000, "sweep dropped the dead registration"),
+    "dead session deregistered by the liveness sweep",
+  );
+  // The watcher's stream must receive the {type:"files"} frame pushed by the
+  // sweep drop, with the dead session's offer gone. Assert on the SPECIFIC
+  // sweep id (not a count): other registrations (e.g. idA) may also be dead
+  // at sweep time and drop their own offers, so the absolute list length is
+  // not stable — only that this offer is gone is what the ticket guarantees.
+  assert(
+    await waitFor(() => fsweepClient.files() !== null
+      && !fsweepClient.files().some((o) => o.id === offerSweep.json.id),
+    5000, "files frame on the sweep drop"),
+    "the sweep drop pushes the files frame with the dead session's offer gone",
+  );
+  const fsweepGone = await fetch(`http://127.0.0.1:${port}/offers/${offerSweep.json.id}?token=${token}`);
+  assert(fsweepGone.status === 404, "the dead session's offer no longer serves (unknown id)");
+  fsweepClient.w.close();
+  await tmuxAlive(bin, "kill-session", "-t", "fsweep-live");
+  assert((await httpJson(port, "DELETE", `/sessions/${encodeURIComponent(fsweepLive)}`)).status === 200);
 
   // ---- liveness sweep keeps LIVE sessions (30 s interval). A live session
   // registered now must still be registered after one sweep cycle — the sweep
