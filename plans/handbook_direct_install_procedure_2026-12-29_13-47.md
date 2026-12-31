@@ -11,5 +11,5 @@
       dependency note (git install auto-installs `ws`; local path uses the
       working copy)
 - [x] Gate (`npm run check`) green
-- [ ] Commit + push (branch `home-repo-pi-web-terminal`), then
-      `pi update --extensions` so the installed copy carries the doc delta
+- [x] Commit + push (9e7dccc on `home-repo-pi-web-terminal`), then
+      `pi update --extensions` (installed copy reconciled d32d82f -> 9e7dccc)

@@ -1,0 +1,1828 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lint setup for the pi coding agent</title>
+<style>
+  :root {
+    --bg: #F8FAFC;
+    --surface: #FFFFFF;
+    --text: #1E293B;
+    --meta: #475569;
+    --border: #E2E8F0;
+    --accent: #1D4ED8;
+    --code-bg: #F1F5F9;
+    --code-text: #0B1220;
+    --dark: #0F172A;
+    --dark-surface: #1E293B;
+    --dark-text: #E2E8F0;
+    --dark-meta: #94A3B8;
+    --dark-border: #334155;
+    --accent-light: #60A5FA;
+    --callout-bg: #F1F5F9;
+    --callout-border: #60A5FA;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.65;
+    font-size: 16px;
+  }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+
+  /* ── Hero ── */
+  .hero {
+    background: var(--dark);
+    color: var(--dark-text);
+    padding: 56px 24px 44px;
+    text-align: center;
+  }
+  .hero h1 {
+    font-size: 2rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: #FFFFFF;
+  }
+  .hero h1 .accent { color: var(--accent-light); }
+  .hero p {
+    margin: 12px auto 0;
+    max-width: 640px;
+    color: var(--dark-meta);
+    font-size: 1rem;
+  }
+  .hero p code { background: var(--dark-surface); color: var(--dark-text); }
+  .hero .crumb {
+    display: inline-block;
+    margin-top: 20px;
+    font-size: 0.8rem;
+    color: var(--dark-meta);
+    border: 1px solid var(--dark-border);
+    border-radius: 999px;
+    padding: 4px 14px;
+    background: var(--dark-surface);
+  }
+
+  /* ── Layout ── */
+  main {
+    max-width: 880px;
+    margin: 0 auto;
+    padding: 32px 20px 120px;
+  }
+  .toc {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 24px 28px;
+    margin-bottom: 28px;
+  }
+  .toc h2 {
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--meta);
+    margin-bottom: 12px;
+  }
+  .toc ol { list-style: none; }
+  .toc li { margin: 6px 0; }
+  .toc a {
+    color: var(--accent);
+    text-decoration: none;
+    font-weight: 500;
+  }
+  .toc a:hover { text-decoration: underline; }
+
+  section.card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 28px 32px;
+    margin-bottom: 28px;
+  }
+  .repo-tag {
+    display: inline-block;
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--accent);
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 3px 10px;
+    margin-bottom: 10px;
+  }
+  section.card h2 {
+    font-size: 1.45rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    margin-bottom: 12px;
+    scroll-margin-top: 20px;
+  }
+  section.card h3 {
+    font-size: 1.08rem;
+    font-weight: 600;
+    margin: 24px 0 8px;
+    scroll-margin-top: 20px;
+  }
+  section.card p { margin: 10px 0; }
+  section.card ul, section.card ol { margin: 10px 0 10px 22px; }
+  section.card li { margin: 5px 0; }
+  section.card strong { font-weight: 600; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.86em;
+    background: var(--code-bg);
+    color: var(--code-text);
+    border-radius: 4px;
+    padding: 2px 6px;
+  }
+  pre {
+    background: var(--dark);
+    color: var(--dark-text);
+    border: 1px solid var(--dark-border);
+    border-radius: 8px;
+    padding: 16px 18px;
+    overflow-x: auto;
+    margin: 12px 0;
+    font-size: 0.86rem;
+    line-height: 1.55;
+  }
+  pre code { background: transparent; color: inherit; padding: 0; font-size: inherit; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 12px 0;
+    font-size: 0.93rem;
+  }
+  th, td {
+    text-align: left;
+    border-bottom: 1px solid var(--border);
+    padding: 8px 12px;
+    vertical-align: top;
+  }
+  th { color: var(--meta); font-weight: 600; }
+  blockquote, .note, .checks {
+    background: var(--callout-bg);
+    border-left: 3px solid var(--callout-border);
+    border-radius: 0 8px 8px 0;
+    padding: 10px 16px;
+    margin: 12px 0;
+    color: var(--text);
+    font-size: 0.94rem;
+  }
+  blockquote p { margin: 6px 0; }
+  .checks ul { margin: 6px 0 6px 20px; }
+  .note-label { font-weight: 600; }
+  .file {
+    display: block;
+    width: fit-content;
+    margin-top: 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.72rem;
+    color: var(--dark-meta);
+    background: var(--dark-surface);
+    border: 1px solid var(--dark-border);
+    border-bottom: none;
+    border-radius: 6px 6px 0 0;
+    padding: 3px 10px;
+  }
+  .file + pre { margin-top: 0; border-top-left-radius: 0; }
+  a { color: var(--accent); }
+  footer.page-foot {
+    text-align: center;
+    color: var(--meta);
+    font-size: 0.85rem;
+    padding-bottom: 40px;
+  }
+
+  /* ── Floating nav buttons ── */
+  .fab {
+    position: fixed;
+    z-index: 50;
+    bottom: 20px;
+    border: none;
+    border-radius: 10px;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: #FFFFFF;
+    background: var(--accent);
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.28);
+    padding: 10px 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    transition: opacity 0.2s ease, transform 0.2s ease, background 0.15s ease;
+  }
+  .fab:hover { background: #1539b0; }
+  #tocBtn { left: 20px; flex-direction: column; gap: 4px; padding: 14px; }
+  #tocBtn .burger { display: flex; flex-direction: column; gap: 3px; }
+  #tocBtn .burger span {
+    display: block; width: 18px; height: 2px; background: #FFFFFF; border-radius: 2px;
+  }
+  #topBtn { right: 20px; }
+
+  /* ── Nav panel (burger) ── */
+  #navScrim {
+    position: fixed; inset: 0; z-index: 60;
+    background: rgba(15, 23, 42, 0.35);
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.2s ease;
+  }
+  #navPanel {
+    position: fixed; z-index: 70;
+    left: 16px; bottom: 72px;
+    width: 300px; max-width: calc(100vw - 32px);
+    max-height: 70vh; overflow-y: auto;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.25);
+    padding: 18px 20px;
+    opacity: 0; transform: translateY(10px); pointer-events: none;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+  body.nav-open #navScrim { opacity: 1; pointer-events: auto; }
+  body.nav-open #navPanel { opacity: 1; transform: none; pointer-events: auto; }
+  #navPanel h4 {
+    font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.08em;
+    color: var(--meta); margin-bottom: 10px;
+  }
+  #navPanel ol { list-style: none; }
+  #navPanel li { margin: 7px 0; }
+  #navPanel a { color: var(--accent); text-decoration: none; font-weight: 500; font-size: 0.92rem; }
+  #navPanel a:hover { text-decoration: underline; }
+
+  @media (max-width: 640px) {
+    .hero h1 { font-size: 1.5rem; }
+    section.card { padding: 20px; }
+    #navPanel { left: 16px; right: 16px; width: auto; }
+  }
+
+  .fab.hidden { opacity: 0; pointer-events: none; transform: translateY(6px); }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <h1><span class="accent">Lint setup</span> for the pi coding agent</h1>
+  <p>Linter setup for Java, JavaScript, TypeScript, Python, Nix, PHP, SQL, HTML, CSS, YAML and Markdown that works with pi and local models. Files and folders use <code>snake_case</code>, variables use <code>camelCase</code>.</p>
+</header>
+
+<main>
+
+  <nav class="toc" id="toc" aria-label="Table of contents">
+    <h2>Contents</h2>
+    <ol>
+      <li><a href="#idea">1. Core idea</a></li>
+      <li><a href="#architecture">2. Architecture</a></li>
+      <li><a href="#requirements">3. Installation</a></li>
+      <li><a href="#structure">4. Project structure</a></li>
+      <li><a href="#naming">5. Naming conventions</a></li>
+      <li><a href="#js_ts">6. JS / TS</a></li>
+      <li><a href="#python">7. Python</a></li>
+      <li><a href="#java">8. Java</a></li>
+      <li><a href="#php">9. PHP</a></li>
+      <li><a href="#sql">10. SQL</a></li>
+      <li><a href="#nix">11. Nix</a></li>
+      <li><a href="#web_docs">12. HTML, CSS, YAML, Markdown</a></li>
+      <li><a href="#pi_extension">13. pi extension</a></li>
+      <li><a href="#ci">14. pre-commit &amp; CI</a></li>
+      <li><a href="#testing">15. Testing</a></li>
+      <li><a href="#rationale">16. Rule rationale</a></li>
+      <li><a href="#ai_checks">17. AI mistakes, compiler &amp; CI</a></li>
+    </ol>
+  </nav>
+
+<section class="card" id="idea">
+<span class="repo-tag">Overview</span>
+<h2>1. Core idea</h2>
+<blockquote>
+  <strong>Status note:</strong> The configurations are written against the official rule names, but have not been run on your target machine. Plugin versions occasionally rename rules. Section 15 lets you verify the setup in a few minutes.
+</blockquote>
+<p>pi is deliberately minimal and has <strong>no built-in linter and no built-in hooks</strong>. It can be extended through extensions (TypeScript) and skills. This results in a setup with three layers:</p>
+<table>
+  <tr><th>Layer</th><th>Purpose</th><th>Why</th></tr>
+  <tr><td>1. Linter configs in the extension folder</td><td>One source of truth for all rules</td><td>Runs identically in pi, in pre-commit and in CI</td></tr>
+  <tr><td>2. pi extension <code>lint_gate.ts</code></td><td>Lints every file the agent writes immediately, appends the errors to the tool result and does not let the agent finish while errors remain</td><td>The model sees errors in the same step and has to fix them</td></tr>
+  <tr><td>3. pre-commit + CI</td><td>Last line of defense if something bypasses pi</td><td>Human commits are checked the same way</td></tr>
+</table>
+
+<h3>Design decisions for local models</h3>
+<ul>
+  <li><strong>Check in the loop, format at the end.</strong> If an autofix changed the file in the middle of a run, the <code>oldText</code> of the next <code>edit</code> call would no longer match. The extension therefore only checks. Autofix and formatting run on <code>agent_settled</code>.</li>
+  <li><strong>Short output.</strong> At most 40 lines per file. Otherwise small context windows fill up with lint noise.</li>
+  <li><strong>Lint per file only.</strong> A project-wide run takes too long. It belongs in pre-commit and CI.</li>
+  <li><strong>Separate formatting from linting.</strong> Prettier, <code>ruff format</code> and <code>nixfmt</code> format. The linters only report logic errors and style. Otherwise the model fights with two tools over whitespace.</li>
+  <li><strong>Binding instead of polite.</strong> A request in the prompt can be ignored by a weak model. The gate before finishing (see section 13) therefore does not let the agent finish while lint errors remain.</li>
+</ul>
+
+</section>
+
+<section class="card" id="architecture">
+<span class="repo-tag">Overview</span>
+<h2>2. Architecture</h2>
+<pre><code>pi writes/changes a file (write | edit)
+        │
+        ▼
+tool_result hook in pi_lint_gate/extensions/lint_gate.ts
+        │  Linter chosen by file extension (check only, change nothing)
+        ▼
+Lint errors are appended to the tool result
+        │
+        ▼
+Model sees errors → fixes them → next edit
+        │
+        ▼
+agent_before_settle: gate re-checks all changed files
+        │  errors open → model keeps working (at most 3 rounds)
+        ▼
+agent_settled: autofix + formatter over all changed files</code></pre>
+
+</section>
+
+<section class="card" id="requirements">
+<span class="repo-tag">Setup</span>
+<h2>3. Installation</h2>
+<p>pi requires Node.js 22.19 or newer:</p>
+<pre><code>npm install -g --ignore-scripts @earendil-works/pi-coding-agent</code></pre>
+
+<h3>Installing the extension with <code>pi install</code></h3>
+<p>The extension <code>pi_lint_gate</code> (section 13) is a pi package. It contains the linter configs and the JavaScript linters as <code>dependencies</code>. <code>pi install</code> sets it up and installs those dependencies itself. The package must first be available in a Git repo or on npm.</p>
+<ol>
+  <li><strong>Choose a source and install:</strong>
+<pre><code># from a Git repo, pinned to a tag (recommended)
+pi install git:github.com/YOUR_NAME/pi_lint_gate@v0.1.0
+
+# or from npm, pinned to a version
+pi install npm:pi_lint_gate@0.1.0</code></pre></li>
+  <li><strong>Scope:</strong> Without further options the installation applies to all projects (entry in <code>~/.pi/agent/settings.json</code>). With <code>-l</code> it applies only to the current project (entry in <code>.pi/settings.json</code>). pi loads project packages only after you trust the project.
+<pre><code>pi install -l git:github.com/YOUR_NAME/pi_lint_gate@v0.1.0</code></pre></li>
+  <li><strong>Verify:</strong> <code>pi list</code> shows the package. On the next start of <code>pi</code> the extension reports missing linters, and <code>/lint_setup</code> installs them after confirmation.</li>
+  <li><strong>Update and remove:</strong>
+<pre><code>pi update --extensions     # reconcile packages (pinned versions stay put)
+pi remove git:github.com/YOUR_NAME/pi_lint_gate@v0.1.0</code></pre></li>
+</ol>
+<p>To try it without writing to the settings: <code>pi -e git:github.com/YOUR_NAME/pi_lint_gate@v0.1.0</code> uses the package for that start only. If an installation fails at startup (e.g. without network), pi warns, skips the package and retries on the next start or on <code>/reload</code>. Where <code>pi install</code> puts the package is up to pi. The extension still finds its configs because it locates them relative to its own folder. If you prefer to manage the folder yourself, clone the repo to <code>~/.pi/agent/extensions/pi_lint_gate</code> instead (section 13).</p>
+
+<h3>Option A: Nix (fits your Nix projects)</h3>
+<p>A <code>flake.nix</code> with a dev shell installs all linters reproducibly. Package names may differ. Check them with <code>nix search nixpkgs &lt;name&gt;</code>.</p>
+<span class="file">flake.nix</span>
+<pre><code>{
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+  outputs = { self, nixpkgs }:
+    let
+      systems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" "x86_64-darwin" ];
+      forAll = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+    in {
+      devShells = forAll (pkgs: {
+        default = pkgs.mkShell {
+          packages = with pkgs; [
+            nodejs_22 ruff sqlfluff yamllint checkstyle
+            php phpPackages.php-codesniffer
+            statix deadnix nixfmt pre-commit
+          ];
+        };
+      });
+    };
+}</code></pre>
+
+<h3>Option B: without Nix</h3>
+<pre><code># Python tools
+pipx install ruff sqlfluff yamllint pre-commit
+
+# Node tools (project-local, see package.json below)
+npm install
+
+# Java:  brew install checkstyle      | apt install checkstyle
+# PHP:   composer global require squizlabs/php_codesniffer
+# Nix:   nix profile install nixpkgs#statix nixpkgs#deadnix nixpkgs#nixfmt</code></pre>
+
+<div class="note">
+  <strong>Windows:</strong> The extension starts programs without a shell (<code>pi.exec</code>). On Windows <code>npx</code> is a <code>.cmd</code> file and is not reliably found that way. Use Linux, macOS or WSL on the other machine. Otherwise replace <code>npx</code> in the extension with <code>node node_modules/.bin/...</code> calls.
+</div>
+
+<p>The project <code>package.json</code> is only needed for CI and editor integration. pi itself uses the JavaScript linters and all configs from the extension folder (section 13). The scripts below reach them through the environment variable <code>LINT_GATE</code>, for example <code>export LINT_GATE=~/.pi/agent/extensions/pi_lint_gate</code>. In CI, clone the package and run <code>npm install --ignore-scripts</code> there. These scripts do not honor project overrides from <code>.pi/config/linter_gate_config/</code>.</p>
+<span class="file">package.json</span>
+<pre><code>{
+  "name": "project",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "B=$LINT_GATE/node_modules/.bin; C=$LINT_GATE/configs; $B/eslint -c $C/eslint.config.mjs . &amp;&amp; $B/prettier --config $C/.prettierrc.json --check . &amp;&amp; $B/ls-lint --config $C/.ls-lint.yml &amp;&amp; $B/htmlhint --config $C/.htmlhintrc \"**/*.html\" &amp;&amp; $B/stylelint --config $C/.stylelintrc.json \"**/*.css\" &amp;&amp; $B/markdownlint-cli2 --config $C/.markdownlint-cli2.jsonc \"**/*.md\"",
+    "fix": "B=$LINT_GATE/node_modules/.bin; C=$LINT_GATE/configs; $B/eslint -c $C/eslint.config.mjs --fix . &amp;&amp; $B/prettier --config $C/.prettierrc.json --write . &amp;&amp; $B/stylelint --config $C/.stylelintrc.json --fix \"**/*.css\" &amp;&amp; $B/markdownlint-cli2 --config $C/.markdownlint-cli2.jsonc --fix \"**/*.md\"",
+    "typecheck": "tsc --noEmit",
+    "lint:py": "ruff check --config $LINT_GATE/configs/ruff.toml . &amp;&amp; ruff format --check --config $LINT_GATE/configs/ruff.toml .",
+    "lint:other": "yamllint -c $LINT_GATE/configs/.yamllint.yml . &amp;&amp; sqlfluff lint --config $LINT_GATE/configs/.sqlfluff . &amp;&amp; statix check . &amp;&amp; deadnix --fail . &amp;&amp; typos"
+  },
+  "devDependencies": {
+    "typescript": "^5"
+  }
+}</code></pre>
+
+</section>
+
+<section class="card" id="structure">
+<span class="repo-tag">Setup</span>
+<h2>4. Project structure</h2>
+<pre><code>~/.pi/agent/extensions/pi_lint_gate/      # extension folder in the user home (section 13)
+├── package.json                          # JS linters as dependencies
+├── node_modules/
+├── extensions/
+│   └── lint_gate.ts
+└── configs/                              # all bundled linter configs
+    ├── lint_gate.json                    # languages and tool definitions
+    ├── settings.json                     # general parameters (section 13)
+    ├── eslint.config.mjs
+    ├── .prettierrc.json
+    ├── .ls-lint.yml
+    ├── ruff.toml
+    ├── checkstyle.xml
+    ├── phpcs.xml
+    ├── .sqlfluff
+    ├── .yamllint.yml
+    ├── .markdownlint-cli2.jsonc
+    ├── .htmlhintrc
+    └── .stylelintrc.json
+
+project/
+├── .pi/config/linter_gate_config/        # optional: only files that deviate from the defaults
+│   └── ...                               # same file names as in configs/
+├── .editorconfig                         # project-specific (section 17)
+├── tsconfig.json                         # project-specific (section 17)
+├── .pre-commit-config.yaml
+├── package.json                          # CI only
+└── flake.nix                             # optional</code></pre>
+<p>The linter configs no longer live in the project but are bundled in the extension folder. Per file: if <code>PROJECT_ROOT/.pi/config/linter_gate_config/&lt;file_name&gt;</code> exists, the extension uses it. Otherwise it takes the file from <code>configs/</code> in the extension folder. A project therefore only overrides what it needs. The config file names are an exception to <code>snake_case</code> because the tools expect them.</p>
+
+</section>
+
+<section class="card" id="naming">
+<span class="repo-tag">Conventions</span>
+<h2>5. Naming conventions: what can be enforced</h2>
+<table>
+  <tr><th>Language</th><th>Files/folders</th><th>Variables camelCase</th><th>Remarks</th></tr>
+  <tr><td>JS / TS</td><td><code>ls-lint</code> + <code>unicorn/filename-case</code></td><td><code>@typescript-eslint/naming-convention</code> (<code>camelCase</code>)</td><td>Fully enforceable</td></tr>
+  <tr><td>Java</td><td><code>.java</code> files must be <strong>PascalCase</strong> (language rule: file name = class name). Folders = packages, lower case.</td><td>Checkstyle <code>LocalVariableName</code>, <code>MemberName</code>, <code>ParameterName</code></td><td>Exception for files required</td></tr>
+  <tr><td>Python</td><td><code>snake_case</code> (PEP 8, fits)</td><td>ruff can <strong>not</strong> enforce camelCase. It only knows snake_case. The rules <code>N803/N806/N815/N816</code> are disabled so that camelCase is not flagged as an error.</td><td>Function names stay <code>snake_case</code> (N802 active). That is your decision. Python libraries expect it.</td></tr>
+  <tr><td>PHP</td><td>PSR-4: class files <strong>PascalCase</strong>, otherwise <code>snake_case</code></td><td>PHPCS <code>Squiz.NamingConventions.ValidVariableName</code></td><td>Exception for class files</td></tr>
+  <tr><td>SQL</td><td><code>snake_case</code></td><td>Not applicable. Columns and tables stay <code>snake_case</code>, which is the SQL standard.</td><td>—</td></tr>
+  <tr><td>Nix</td><td><code>snake_case</code> (<code>flake.nix</code>, <code>default.nix</code> are mandatory names)</td><td>nixpkgs uses camelCase for attributes. There is no linter for it. The convention is not checked automatically.</td><td>—</td></tr>
+  <tr><td>HTML</td><td><code>snake_case</code></td><td>IDs and classes: htmlhint <code>id-class-value: underline</code> (= snake_case)</td><td>Then matches your CSS classes</td></tr>
+  <tr><td>CSS</td><td><code>snake_case</code></td><td>Classes, keyframes and custom properties: stylelint pattern <code>snake_case</code>. IDs as selectors are forbidden.</td><td>Matches the HTML classes. Third-party frameworks (Bootstrap, BEM) need an exception.</td></tr>
+  <tr><td>YAML / Markdown</td><td><code>snake_case</code></td><td>Do not enforce keys in third-party formats (docker-compose, GitHub Actions)</td><td>—</td></tr>
+</table>
+
+<span class="file">configs/.ls-lint.yml</span>
+<pre><code>ls:
+  .dir: snake_case
+  .js: snake_case
+  .mjs: snake_case
+  .ts: snake_case
+  .tsx: snake_case
+  .py: snake_case
+  .sql: snake_case
+  .html: snake_case
+  .css: snake_case
+  .yml: snake_case
+  .yaml: snake_case
+  .nix: snake_case
+  .md: snake_case | regex:[A-Z]+          # README.md, CHANGELOG.md
+  .java: PascalCase                        # language rule
+  .php: snake_case | PascalCase            # PSR-4 classes
+
+ignore:
+  - .git
+  - .github
+  - .pi
+  - .venv
+  - node_modules
+  - target
+  - dist
+  - build</code></pre>
+<div class="checks"><strong>Built-in checks</strong>
+<ul>
+  <li>Folder names (<code>.dir</code>) must be <code>snake_case</code>.</li>
+  <li>File names are <code>snake_case</code> depending on the extension (<code>.js .mjs .ts .tsx .py .sql .html .css .yml .yaml .nix</code>).</li>
+  <li><code>.md</code>: <code>snake_case</code> or upper case only (<code>README</code>, <code>CHANGELOG</code>).</li>
+  <li><code>.java</code>: <code>PascalCase</code>, because the file name must match the class name.</li>
+  <li><code>.php</code>: <code>snake_case</code> or <code>PascalCase</code> (PSR-4 classes).</li>
+  <li>Ignored are build, dependency and tool folders (<code>.git</code>, <code>.github</code>, <code>.pi</code>, <code>.venv</code>, <code>node_modules</code>, <code>target</code>, <code>dist</code>, <code>build</code>).</li>
+  <li>Not checked: extensions without an entry (e.g. <code>.json</code>, <code>.xml</code>, <code>.toml</code>). Add a line for them.</li>
+</ul></div>
+
+</section>
+
+<section class="card" id="js_ts">
+<span class="repo-tag">eslint.config.mjs</span>
+<h2>6. JavaScript / TypeScript (ESLint 9, flat config)</h2>
+<span class="file">configs/eslint.config.mjs</span>
+<pre><code>import js from "@eslint/js";
+import tseslint from "typescript-eslint";
+import unicorn from "eslint-plugin-unicorn";
+import sonarjs from "eslint-plugin-sonarjs";
+import security from "eslint-plugin-security";
+import prettier from "eslint-config-prettier";
+import globals from "globals";
+import importX from "eslint-plugin-import-x";
+import { createTypeScriptImportResolver } from "eslint-import-resolver-typescript";
+import eslintComments from "@eslint-community/eslint-plugin-eslint-comments";
+
+export default tseslint.config(
+  { ignores: ["dist/**", "build/**", "coverage/**", "node_modules/**"] },
+
+  js.configs.recommended,
+  ...tseslint.configs.strict,
+  ...tseslint.configs.stylistic,
+  sonarjs.configs.recommended,
+  security.configs.recommended,
+  importX.flatConfigs.recommended,
+  importX.flatConfigs.typescript,
+
+  {
+    languageOptions: { globals: { ...globals.node, ...globals.browser } },
+    linterOptions: { reportUnusedDisableDirectives: "error" },
+    settings: { "import-x/resolver-next": [createTypeScriptImportResolver()] },
+    plugins: { unicorn, "@eslint-community/eslint-comments": eslintComments },
+    rules: {
+      // Correctness
+      eqeqeq: ["error", "always"],
+      "no-var": "error",
+      "prefer-const": "error",
+      "no-eval": "error",
+      "no-implied-eval": "error",
+      "no-return-assign": "error",
+      "no-param-reassign": "error",
+      "no-shadow": "off",
+      "no-throw-literal": "error",
+      "default-case-last": "error",
+      "no-promise-executor-return": "error",
+      "require-atomic-updates": "error",
+      "consistent-return": "error",
+      "array-callback-return": "error",
+      "no-await-in-loop": "error",
+      "prefer-promise-reject-errors": "error",
+      "no-self-compare": "error",
+      "no-template-curly-in-string": "error",
+      "no-unmodified-loop-condition": "error",
+      "no-new-func": "error",
+      "no-script-url": "error",
+      "no-new-wrappers": "error",
+      "no-proto": "error",
+      "no-extend-native": "error",
+      "no-multi-assign": "error",
+      "no-sequences": "error",
+      radix: "error",
+
+      // Readability and complexity
+      curly: ["error", "all"],
+      complexity: ["error", 10],
+      "max-depth": ["error", 3],
+      "max-params": ["error", 4],
+      "max-lines-per-function": ["error", { max: 60, skipBlankLines: true, skipComments: true }],
+      "max-lines": ["error", { max: 300, skipBlankLines: true, skipComments: true }],
+      "no-nested-ternary": "error",
+      "no-else-return": "error",
+      "no-console": "warn",
+      "max-nested-callbacks": ["error", 3],
+      "no-useless-return": "error",
+      "no-unneeded-ternary": "error",
+      "no-lonely-if": "error",
+      "no-implicit-coercion": "error",
+      "prefer-template": "error",
+      "object-shorthand": "error",
+      "no-warning-comments": ["error", { terms: ["todo", "fixme", "xxx", "hack"], location: "anywhere" }],
+
+      // Names
+      "unicorn/filename-case": ["error", { case: "snakeCase" }],
+      "unicorn/prefer-node-protocol": "error",
+      "unicorn/error-message": "error",
+      "unicorn/throw-new-error": "error",
+      "@typescript-eslint/naming-convention": [
+        "error",
+        { selector: "default", format: ["camelCase"] },
+        { selector: "variable", format: ["camelCase", "UPPER_CASE"] },
+        { selector: "variable", modifiers: ["destructured"], format: null },
+        { selector: "parameter", format: ["camelCase"], leadingUnderscore: "allow" },
+        { selector: "typeLike", format: ["PascalCase"] },
+        { selector: "enumMember", format: ["UPPER_CASE", "PascalCase"] },
+        { selector: ["objectLiteralProperty", "typeProperty"], modifiers: ["requiresQuotes"], format: null },
+      ],
+
+      // TypeScript
+      "@typescript-eslint/no-explicit-any": "error",
+      "@typescript-eslint/no-shadow": "error",
+      "@typescript-eslint/consistent-type-imports": "error",
+      "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_" }],
+      "@typescript-eslint/ban-ts-comment": [
+        "error",
+        { "ts-ignore": true, "ts-nocheck": true, "ts-expect-error": "allow-with-description" },
+      ],
+      "@typescript-eslint/explicit-module-boundary-types": "error",
+
+      // Typical AI mistakes: invented imports, disabled rules
+      "import-x/no-unresolved": "error",
+      "import-x/no-extraneous-dependencies": "error",
+      "import-x/no-cycle": "error",
+      "import-x/no-duplicates": "error",
+      "@eslint-community/eslint-comments/no-unlimited-disable": "error",
+      "@eslint-community/eslint-comments/require-description": "error",
+      "@eslint-community/eslint-comments/disable-enable-pair": "error",
+    },
+  },
+
+  { files: ["**/*.test.*", "**/test/**"], rules: { "max-lines-per-function": "off", "sonarjs/no-duplicate-string": "off" } },
+
+  prettier, // always last: disables formatting rules
+);</code></pre>
+<div class="checks"><strong>Built-in checks</strong>
+<ul>
+  <li><strong>Base rule sets:</strong>
+    <ul>
+      <li><code>js.configs.recommended</code>: standard ESLint errors such as undefined or unused variables, unreachable code, duplicate keys and <code>switch</code> cases.</li>
+      <li><code>tseslint.configs.strict</code> and <code>stylistic</code>: stricter TypeScript rules (e.g. no <code>!</code> assertions, no empty functions) and consistent syntax.</li>
+      <li><code>sonarjs.configs.recommended</code>: bug and code smell rules (identical branches, duplicate conditions, excessive cognitive complexity).</li>
+      <li><code>security.configs.recommended</code>: risky patterns such as dynamic <code>RegExp</code>, access with dynamic object keys or <code>child_process</code> with non-literal arguments.</li>
+    </ul></li>
+  <li><strong>Correctness:</strong> <code>eqeqeq</code> (only <code>===</code>), <code>no-var</code>, <code>prefer-const</code>, <code>no-eval</code>, <code>no-implied-eval</code>, <code>no-return-assign</code>, <code>no-param-reassign</code>, <code>no-throw-literal</code> (only throw Error objects), <code>default-case-last</code>, <code>no-promise-executor-return</code>, <code>require-atomic-updates</code>.</li>
+  <li><strong>Readability and complexity:</strong> braces always (<code>curly</code>), complexity at most 10, nesting at most 3, at most 4 parameters, functions at most 60 lines, files at most 300 lines (excluding blank lines and comments), no nested ternaries, no <code>else</code> after <code>return</code>, <code>console</code> only as a warning (with <code>--max-warnings=0</code> in the extension this counts as an error, too).</li>
+  <li><strong>Names:</strong>
+    <ul>
+      <li>File names <code>snake_case</code> (<code>unicorn/filename-case</code>) and <code>node:</code> prefix for Node imports.</li>
+      <li><code>naming-convention</code>: everything <code>camelCase</code>, variables may also be <code>UPPER_CASE</code>, parameters may start with <code>_</code>, types and classes <code>PascalCase</code>, enum members <code>UPPER_CASE</code> or <code>PascalCase</code>. Destructured variables and properties that require quotes (e.g. HTTP headers) are exempt.</li>
+    </ul></li>
+  <li><strong>TypeScript:</strong> no <code>any</code>, <code>no-shadow</code> (TS variant), <code>import type</code> for type-only imports, unused variables forbidden (exception: names starting with <code>_</code>), <code>@ts-ignore</code> forbidden, <code>@ts-expect-error</code> only with a description.</li>
+  <li><strong>Tests</strong> (<code>*.test.*</code>, <code>test/</code>): no limit on function length, duplicate strings allowed.</li>
+  <li><strong>More error patterns:</strong> <code>consistent-return</code>, <code>array-callback-return</code>, <code>no-await-in-loop</code> (sequential <code>await</code> in loops), <code>prefer-promise-reject-errors</code>, <code>no-self-compare</code>, <code>no-template-curly-in-string</code> (<code>"${x}"</code> instead of backticks), <code>no-unmodified-loop-condition</code>, <code>no-new-func</code>, <code>no-script-url</code>, <code>no-new-wrappers</code>, <code>no-proto</code>, <code>no-extend-native</code>, <code>no-multi-assign</code>, <code>no-sequences</code>, <code>radix</code>.</li>
+  <li><strong>More readability:</strong> at most 3 nested callbacks, <code>no-useless-return</code>, <code>no-unneeded-ternary</code>, <code>no-lonely-if</code>, <code>no-implicit-coercion</code> (no <code>!!x</code>, <code>+x</code>), <code>prefer-template</code>, <code>object-shorthand</code>. <code>no-warning-comments</code> forbids <code>TODO</code>, <code>FIXME</code>, <code>XXX</code>, <code>HACK</code> so that models do not leave unfinished placeholders.</li>
+  <li><strong>Imports (<code>eslint-plugin-import-x</code>):</strong> <code>no-unresolved</code> (import points to nothing, typical for invented modules), <code>no-extraneous-dependencies</code> (package not declared in <code>package.json</code>), <code>no-cycle</code> (circular imports), <code>no-duplicates</code>. The TypeScript resolver resolves <code>tsconfig</code> paths.</li>
+  <li><strong>Rule suppression (<code>eslint-comments</code>):</strong> <code>eslint-disable</code> needs a reason (<code>-- reason</code>), must not be blanket (<code>no-unlimited-disable</code>) and must be re-enabled. <code>reportUnusedDisableDirectives: "error"</code> reports unnecessary suppressions. <code>@ts-nocheck</code> is additionally forbidden.</li>
+  <li><strong>API discipline:</strong> <code>explicit-module-boundary-types</code> requires types on exported functions.</li>
+  <li><strong>Prettier compatibility:</strong> <code>eslint-config-prettier</code> disables all formatting rules so that ESLint and Prettier do not contradict each other.</li>
+  <li><strong>Not included:</strong> type-aware rules such as <code>no-floating-promises</code> (see upgrade path below).</li>
+</ul></div>
+
+<span class="file">configs/.prettierrc.json</span>
+<pre><code>{ "printWidth": 100, "singleQuote": false, "trailingComma": "all", "semi": true }</code></pre>
+<div class="checks"><strong>Built-in checks</strong>
+<ul>
+  <li>Prettier is a formatter, not a linter. It defines: line width 100, double quotes, trailing commas in multi-line lists, semicolons.</li>
+  <li><code>prettier --check</code> (in <code>npm run lint</code>) reports files that deviate. <code>prettier --write</code> fixes them.</li>
+</ul></div>
+
+<div class="note">
+  <strong>Upgrade path:</strong> With <code>tseslint.configs.strictTypeChecked</code> and <code>parserOptions.projectService: true</code> you also get <code>no-floating-promises</code> and <code>no-misused-promises</code>, among others. This catches typical async mistakes but needs a <code>tsconfig.json</code> and is slower per file. For local models it only makes sense once the basics work.
+</div>
+
+</section>
+
+<section class="card" id="python">
+<span class="repo-tag">ruff.toml</span>
+<h2>7. Python (ruff)</h2>
+<span class="file">configs/ruff.toml</span>
+<pre><code>line-length = 100
+target-version = "py312"
+
+[lint]
+select = [
+  "E", "W",   # pycodestyle
+  "F",        # pyflakes
+  "I",        # isort
+  "B",        # bugbear: typical bugs
+  "UP",       # pyupgrade
+  "SIM",      # simplifications
+  "C4",       # comprehensions
+  "C90",      # McCabe complexity
+  "PL",       # pylint subset
+  "S",        # bandit: security
+  "N",        # pep8-naming
+  "RUF",
+  "PTH",      # pathlib instead of os.path
+  "RET",
+  "ARG",      # unused arguments
+  "T20",      # no print()
+  "DTZ",      # time zones
+  "ERA",      # commented-out code
+  "ANN",      # type annotations
+  "PT",       # pytest
+  "A",        # do not shadow built-in names (list, id, type)
+  "BLE",      # no blind except
+  "TRY",      # exception best practices
+  "EM",       # no inline error message in raise
+  "G", "LOG", # logging usage
+  "PIE", "PERF", "FURB",
+  "SLF",      # no access to private members
+  "TID",      # import rules
+  "PGH",      # noqa and type: ignore only with a specific code
+  "FIX",      # TODO/FIXME/XXX/HACK forbidden
+  "INP",      # package without __init__.py
+  "ASYNC",    # blocking calls in async code
+]
+ignore = [
+  "N803", "N806", "N815", "N816",   # allow camelCase for arguments/variables
+  "TRY003",                         # conflicts with EM
+]
+
+[lint.mccabe]
+max-complexity = 10
+
+[lint.pylint]
+max-args = 5
+max-branches = 12
+max-statements = 50
+
+[lint.flake8-tidy-imports]
+ban-relative-imports = "parents"   # no from ..x import y
+
+[lint.per-file-ignores]
+"tests/**" = ["S101", "ANN", "PLR2004"]   # assert and magic values are fine in tests</code></pre>
+<div class="checks"><strong>Built-in checks</strong>
+<ul>
+  <li><strong>Style and errors:</strong> <code>E</code>/<code>W</code> (pycodestyle), <code>F</code> (pyflakes: unused imports and variables, undefined names), <code>I</code> (import sorting).</li>
+  <li><strong>Error patterns:</strong> <code>B</code> (bugbear, e.g. mutable default arguments), <code>PL</code> (Pylint selection), <code>RUF</code>, <code>ARG</code> (unused arguments), <code>RET</code> (unnecessary or inconsistent <code>return</code>), <code>DTZ</code> (date/time without time zone).</li>
+  <li><strong>Modernization and simplification:</strong> <code>UP</code> (newer syntax), <code>SIM</code>, <code>C4</code> (comprehensions), <code>PTH</code> (<code>pathlib</code> instead of <code>os.path</code>).</li>
+  <li><strong>Security:</strong> <code>S</code> (bandit: <code>assert</code> in production code, <code>eval</code>, insecure hashes, SQL built from strings, <code>subprocess</code> with <code>shell=True</code>).</li>
+  <li><strong>Clean code:</strong> <code>T20</code> (no <code>print</code>), <code>ERA</code> (commented-out code), <code>ANN</code> (type annotations for arguments and return values), <code>PT</code> (pytest style).</li>
+  <li><strong>Complexity:</strong> McCabe at most 10, at most 5 arguments, 12 branches and 50 statements per function.</li>
+  <li><strong>Names (<code>N</code>):</strong> pep8-naming stays active (classes <code>PascalCase</code>, functions <code>snake_case</code>, modules lower case). <code>N803</code>, <code>N806</code>, <code>N815</code> and <code>N816</code> are disabled so that camelCase is allowed for arguments and variables. ruff cannot enforce camelCase.</li>
+  <li><strong>More error patterns:</strong> <code>A</code> (no variables named <code>list</code>, <code>id</code>, <code>type</code>), <code>BLE</code> (no <code>except Exception</code> without reason), <code>TRY</code> (e.g. <code>raise</code> inside <code>try</code>, <code>return</code> in <code>try</code> instead of <code>else</code>), <code>EM</code> (message into a variable first, then <code>raise</code>), <code>G</code>/<code>LOG</code> (no f-strings in logging calls), <code>SLF</code> (no access to <code>_private</code> from outside), <code>ASYNC</code> (blocking calls such as <code>time.sleep</code> in <code>async def</code>), <code>PIE</code>, <code>PERF</code>, <code>FURB</code>, <code>INP</code>.</li>
+  <li><strong>Rule suppression:</strong> <code>PGH</code> requires the specific code for <code>noqa</code> and <code>type: ignore</code> (no blanket <code>noqa</code>). <code>RUF100</code> (part of <code>RUF</code>) reports unnecessary <code>noqa</code>.</li>
+  <li><strong>Placeholders:</strong> <code>FIX</code> forbids <code>TODO</code>, <code>FIXME</code>, <code>XXX</code>, <code>HACK</code>. <code>TRY003</code> is disabled because it conflicts with <code>EM</code>.</li>
+  <li><strong>Imports:</strong> <code>TID</code> forbids relative imports from the parent package (<code>from ..x import y</code>).</li>
+  <li><strong>Tests</strong> (<code>tests/</code>): <code>assert</code>, missing annotations and fixed numbers in comparisons are allowed.</li>
+  <li>Line length 100, target version Python 3.12. Formatting is checked separately by <code>ruff format --check</code>.</li>
+</ul></div>
+
+</section>
+
+<section class="card" id="java">
+<span class="repo-tag">checkstyle.xml</span>
+<h2>8. Java (Checkstyle)</h2>
+<p>Checkstyle checks style and names. For error patterns, additionally run SpotBugs or PMD via Maven/Gradle in CI (too slow for the pi loop).</p>
+<span class="file">configs/checkstyle.xml</span>
+<pre><code>&lt;?xml version="1.0"?&gt;
+&lt;!DOCTYPE module PUBLIC "-//Checkstyle//DTD Checkstyle Configuration 1.3//EN"
+  "https://checkstyle.org/dtds/configuration_1_3.dtd"&gt;
+&lt;module name="Checker"&gt;
+  &lt;property name="severity" value="error"/&gt;
+  &lt;module name="FileTabCharacter"/&gt;
+  &lt;module name="NewlineAtEndOfFile"/&gt;
+
+  &lt;module name="TreeWalker"&gt;
+    &lt;!-- Names --&gt;
+    &lt;module name="TypeName"/&gt;
+    &lt;module name="MethodName"/&gt;
+    &lt;module name="LocalVariableName"/&gt;
+    &lt;module name="MemberName"/&gt;
+    &lt;module name="ParameterName"/&gt;
+    &lt;module name="ConstantName"/&gt;
+    &lt;module name="PackageName"/&gt;
+
+    &lt;!-- Size and complexity --&gt;
+    &lt;module name="LineLength"&gt;&lt;property name="max" value="120"/&gt;&lt;/module&gt;
+    &lt;module name="MethodLength"&gt;&lt;property name="max" value="60"/&gt;&lt;/module&gt;
+    &lt;module name="ParameterNumber"&gt;&lt;property name="max" value="5"/&gt;&lt;/module&gt;
+    &lt;module name="CyclomaticComplexity"&gt;&lt;property name="max" value="10"/&gt;&lt;/module&gt;
+    &lt;module name="NestedIfDepth"&gt;&lt;property name="max" value="3"/&gt;&lt;/module&gt;
+
+    &lt;!-- Error-prone code --&gt;
+    &lt;module name="NeedBraces"/&gt;
+    &lt;module name="EmptyCatchBlock"/&gt;
+    &lt;module name="EqualsHashCode"/&gt;
+    &lt;module name="MissingSwitchDefault"/&gt;
+    &lt;module name="FallThrough"/&gt;
+    &lt;module name="SimplifyBooleanExpression"/&gt;
+    &lt;module name="SimplifyBooleanReturn"/&gt;
+    &lt;module name="IllegalCatch"/&gt;
+    &lt;module name="MagicNumber"/&gt;
+    &lt;module name="MultipleVariableDeclarations"/&gt;
+    &lt;module name="InnerAssignment"/&gt;
+    &lt;module name="StringLiteralEquality"/&gt;
+
+    &lt;!-- More error patterns --&gt;
+    &lt;module name="MissingOverride"/&gt;
+    &lt;module name="OneStatementPerLine"/&gt;
+    &lt;module name="EmptyStatement"/&gt;
+    &lt;module name="DefaultComesLast"/&gt;
+    &lt;module name="ParameterAssignment"/&gt;
+    &lt;module name="HiddenField"&gt;
+      &lt;property name="ignoreConstructorParameter" value="true"/&gt;
+      &lt;property name="ignoreSetter" value="true"/&gt;
+    &lt;/module&gt;
+    &lt;module name="NestedForDepth"&gt;&lt;property name="max" value="2"/&gt;&lt;/module&gt;
+    &lt;module name="NestedTryDepth"&gt;&lt;property name="max" value="1"/&gt;&lt;/module&gt;
+    &lt;module name="BooleanExpressionComplexity"/&gt;
+    &lt;module name="NPathComplexity"/&gt;
+    &lt;module name="ClassFanOutComplexity"/&gt;
+    &lt;module name="IllegalThrows"/&gt;
+    &lt;module name="NoFinalizer"/&gt;
+    &lt;module name="UpperEll"/&gt;
+    &lt;module name="ModifierOrder"/&gt;
+    &lt;module name="RedundantModifier"/&gt;
+    &lt;module name="OneTopLevelClass"/&gt;
+    &lt;module name="OuterTypeFilename"/&gt;
+    &lt;module name="AbbreviationAsWordInName"/&gt;
+
+    &lt;!-- Placeholders, debug output, suppressions --&gt;
+    &lt;module name="TodoComment"&gt;&lt;property name="format" value="(TODO|FIXME|XXX|HACK)"/&gt;&lt;/module&gt;
+    &lt;module name="RegexpSinglelineJava"&gt;
+      &lt;property name="format" value="System\.(out|err)\.print|\.printStackTrace\("/&gt;
+      &lt;property name="message" value="Use a logger instead of System.out/err and printStackTrace"/&gt;
+      &lt;property name="ignoreComments" value="true"/&gt;
+    &lt;/module&gt;
+    &lt;module name="RegexpSinglelineJava"&gt;
+      &lt;property name="format" value="@SuppressWarnings"/&gt;
+      &lt;property name="message" value="Fix warnings instead of suppressing them"/&gt;
+    &lt;/module&gt;
+
+    &lt;!-- Structure --&gt;
+    &lt;module name="AvoidStarImport"/&gt;
+    &lt;module name="UnusedImports"/&gt;
+    &lt;module name="RedundantImport"/&gt;
+    &lt;module name="FinalClass"/&gt;
+    &lt;module name="HideUtilityClassConstructor"/&gt;
+    &lt;module name="VisibilityModifier"/&gt;
+  &lt;/module&gt;
+&lt;/module&gt;</code></pre>
+<div class="checks"><strong>Built-in checks</strong>
+<ul>
+  <li><strong>File:</strong> no tab characters, newline at end of file. Violations count as <code>error</code>.</li>
+  <li><strong>Names:</strong> types, methods, local variables, fields, parameters, constants and packages follow the Checkstyle default patterns (including <code>camelCase</code> for variables, <code>UPPER_CASE</code> for constants).</li>
+  <li><strong>Size and complexity:</strong> lines at most 120 characters, methods at most 60 lines, at most 5 parameters, cyclomatic complexity at most 10, nested <code>if</code> at most 3 deep.</li>
+  <li><strong>Error-prone code:</strong> blocks without braces, empty <code>catch</code> blocks, <code>equals</code> without <code>hashCode</code>, <code>switch</code> without <code>default</code>, unintended fall-through in <code>switch</code>, simplifiable boolean expressions and <code>return</code>, overly broad <code>catch</code> types (<code>Exception</code>, <code>Throwable</code>, <code>RuntimeException</code>), magic numbers (except -1, 0, 1, 2), multiple variables per declaration, assignments inside expressions, comparing strings with <code>==</code>.</li>
+  <li><strong>More error patterns:</strong> <code>MissingOverride</code>, <code>OneStatementPerLine</code>, <code>EmptyStatement</code>, <code>DefaultComesLast</code>, <code>ParameterAssignment</code> (do not overwrite parameters), <code>HiddenField</code> (variable hides a field; constructors and setters exempt), <code>NestedForDepth</code> (at most 2), <code>NestedTryDepth</code> (at most 1), <code>BooleanExpressionComplexity</code> (at most 3 operators), <code>NPathComplexity</code> (at most 200), <code>ClassFanOutComplexity</code> (at most 20 dependencies), <code>IllegalThrows</code> (no <code>throws Exception</code>), <code>NoFinalizer</code>, <code>UpperEll</code>, <code>ModifierOrder</code>, <code>RedundantModifier</code>, <code>OneTopLevelClass</code>, <code>OuterTypeFilename</code>, <code>AbbreviationAsWordInName</code> (<code>HttpClient</code> instead of <code>HTTPClient</code>).</li>
+  <li><strong>Placeholders and debug leftovers:</strong> <code>TodoComment</code> forbids <code>TODO</code>, <code>FIXME</code>, <code>XXX</code>, <code>HACK</code>. Forbidden via regex: <code>System.out/err.print</code>, <code>printStackTrace()</code> and <code>@SuppressWarnings</code>.</li>
+  <li><strong>Structure:</strong> no <code>import x.*</code>, no unused or duplicate imports, classes with only private constructors are <code>final</code>, utility classes have no public constructor, fields are <code>private</code>.</li>
+  <li><strong>Not included:</strong> mandatory Javadoc and formatting (indentation, whitespace). Bytecode-level error patterns need SpotBugs or PMD in CI.</li>
+</ul></div>
+
+</section>
+
+<section class="card" id="php">
+<span class="repo-tag">phpcs.xml</span>
+<h2>9. PHP (PHP_CodeSniffer)</h2>
+<span class="file">configs/phpcs.xml</span>
+<pre><code>&lt;?xml version="1.0"?&gt;
+&lt;ruleset name="project"&gt;
+  &lt;rule ref="PSR12"/&gt;
+
+  &lt;rule ref="Squiz.NamingConventions.ValidVariableName"&gt;
+    &lt;exclude name="Squiz.NamingConventions.ValidVariableName.PrivateNoUnderscore"/&gt;
+  &lt;/rule&gt;
+
+  &lt;rule ref="Generic.Metrics.CyclomaticComplexity"&gt;
+    &lt;properties&gt;&lt;property name="complexity" value="10"/&gt;&lt;property name="absoluteComplexity" value="15"/&gt;&lt;/properties&gt;
+  &lt;/rule&gt;
+  &lt;rule ref="Generic.Metrics.NestingLevel"&gt;
+    &lt;properties&gt;&lt;property name="nestingLevel" value="3"/&gt;&lt;property name="absoluteNestingLevel" value="5"/&gt;&lt;/properties&gt;
+  &lt;/rule&gt;
+  &lt;rule ref="Generic.CodeAnalysis.UnusedFunctionParameter"/&gt;
+  &lt;rule ref="Generic.CodeAnalysis.EmptyStatement"/&gt;
+  &lt;rule ref="Generic.PHP.DeprecatedFunctions"/&gt;
+  &lt;rule ref="Generic.PHP.ForbiddenFunctions"&gt;
+    &lt;properties&gt;
+      &lt;property name="forbiddenFunctions" type="array"&gt;
+        &lt;element key="var_dump" value="null"/&gt;
+        &lt;element key="print_r" value="null"/&gt;
+        &lt;element key="extract" value="null"/&gt;
+      &lt;/property&gt;
+    &lt;/properties&gt;
+  &lt;/rule&gt;
+  &lt;rule ref="Squiz.PHP.Eval"/&gt;
+  &lt;rule ref="Squiz.PHP.NonExecutableCode"/&gt;
+  &lt;rule ref="Generic.PHP.NoSilencedErrors"/&gt;
+  &lt;rule ref="Generic.PHP.BacktickOperator"/&gt;
+  &lt;rule ref="Generic.Commenting.Todo"/&gt;
+
+  &lt;!-- composer require --dev slevomat/coding-standard --&gt;
+  &lt;rule ref="SlevomatCodingStandard.TypeHints.DeclareStrictTypes"&gt;
+    &lt;properties&gt;&lt;property name="spacesCountAroundEqualsSign" value="0"/&gt;&lt;/properties&gt;
+  &lt;/rule&gt;
+  &lt;rule ref="SlevomatCodingStandard.TypeHints.ParameterTypeHint"/&gt;
+  &lt;rule ref="SlevomatCodingStandard.TypeHints.ReturnTypeHint"/&gt;
+  &lt;rule ref="SlevomatCodingStandard.TypeHints.PropertyTypeHint"/&gt;
+  &lt;rule ref="SlevomatCodingStandard.Namespaces.UnusedUses"/&gt;
+
+  &lt;rule ref="Generic.Files.LineLength"&gt;
+    &lt;properties&gt;&lt;property name="lineLimit" value="120"/&gt;&lt;property name="absoluteLineLimit" value="0"/&gt;&lt;/properties&gt;
+  &lt;/rule&gt;
+
+  &lt;exclude-pattern&gt;vendor/*&lt;/exclude-pattern&gt;
+&lt;/ruleset&gt;</code></pre>
+<div class="checks"><strong>Built-in checks</strong>
+<ul>
+  <li><strong>PSR-12</strong> (includes PSR-1 and PSR-2): classes <code>StudlyCaps</code>, methods <code>camelCase</code>, constants <code>UPPER_CASE</code>, indentation with 4 spaces, brace and whitespace rules, <code>namespace</code>/<code>use</code> order, end of file, line length (soft 120).</li>
+  <li><strong>Variables:</strong> <code>camelCase</code> (<code>Squiz.NamingConventions.ValidVariableName</code>). The rule that private properties must start with <code>_</code> is excluded.</li>
+  <li><strong>Complexity:</strong> cyclomatic warning from 10, error from 15. Nesting warning from 3, error from 5.</li>
+  <li><strong>Error-prone code:</strong> unused function parameters, empty statements, deprecated PHP functions.</li>
+  <li><strong>Forbidden functions:</strong> <code>var_dump</code>, <code>print_r</code>, <code>extract</code>. <code>eval</code> is covered by its own sniff <code>Squiz.PHP.Eval</code>, because it is a language construct and <code>ForbiddenFunctions</code> does not reliably catch it.</li>
+  <li><strong>More checks:</strong> <code>NonExecutableCode</code> (code after <code>return</code>), <code>NoSilencedErrors</code> (no <code>@</code> operator), <code>BacktickOperator</code> (no shell execution via backticks), <code>Todo</code> (warning for <code>TODO</code>/<code>FIXME</code>).</li>
+  <li><strong>Strict types (Slevomat, additional package):</strong> <code>declare(strict_types=1)</code> in every file, types for parameters, return values and properties, no unused <code>use</code> statements. Slevomat must be installed via Composer, otherwise PHPCS aborts with "unknown sniff".</li>
+  <li><strong>Line length:</strong> warning from 120 characters, no hard error.</li>
+  <li><code>vendor/</code> is excluded.</li>
+</ul></div>
+<p>For type errors, additionally run PHPStan (<code>phpstan analyse --level=8</code>) in CI.</p>
+
+</section>
+
+<section class="card" id="sql">
+<span class="repo-tag">.sqlfluff</span>
+<h2>10. SQL (sqlfluff)</h2>
+<span class="file">configs/.sqlfluff</span>
+<pre><code>[sqlfluff]
+dialect = postgres          # adjust: mysql, sqlite, tsql, ...
+max_line_length = 120
+
+[sqlfluff:rules:capitalisation.keywords]
+capitalisation_policy = upper
+
+[sqlfluff:rules:capitalisation.identifiers]
+extended_capitalisation_policy = lower
+
+[sqlfluff:rules:aliasing.table]
+aliasing = explicit
+
+[sqlfluff:rules:aliasing.column]
+aliasing = explicit
+
+[sqlfluff:rules:aliasing.length]
+min_alias_length = 3
+
+[sqlfluff:rules:capitalisation.functions]
+extended_capitalisation_policy = upper
+
+[sqlfluff:rules:capitalisation.literals]
+capitalisation_policy = upper
+
+[sqlfluff:rules:capitalisation.types]
+extended_capitalisation_policy = upper
+
+[sqlfluff:rules:convention.terminator]
+require_final_semicolon = True
+
+[sqlfluff:rules:convention.not_equal]
+preferred_not_equal_style = ansi
+
+[sqlfluff:rules:convention.select_trailing_comma]
+select_clause_trailing_comma = forbid
+
+[sqlfluff:rules:structure.subquery]
+forbid_subquery_in = both          # CTE (WITH) instead of subquery
+
+[sqlfluff:rules:ambiguous.column_references]
+group_by_and_order_by_style = explicit</code></pre>
+<div class="checks"><strong>Built-in checks</strong>
+<ul>
+  <li><strong>Capitalization:</strong> SQL keywords in upper case, identifiers (tables, columns) in lower case.</li>
+  <li><strong>Aliases:</strong> table and column aliases require an explicit <code>AS</code>.</li>
+  <li><strong>All remaining default sqlfluff rules</strong> stay active: layout (indentation, whitespace, commas), ambiguities (e.g. <code>UNION</code> without <code>ALL</code>, ambiguous column references), references, structure and conventions.</li>
+  <li><strong>Dialect:</strong> <code>postgres</code>. This is a placeholder and must match your database.</li>
+  <li><strong>Line length:</strong> at most 120 characters (rule <code>layout.long_lines</code>).</li>
+  <li><strong>More conventions:</strong> functions, literals (<code>NULL</code>, <code>TRUE</code>) and data types in upper case, alias names at least 3 characters, every statement ends with <code>;</code>, <code>!=</code> instead of <code>&lt;&gt;</code> (<code>ansi</code> style), no comma after the last column, subqueries only as CTE (<code>WITH</code>), <code>GROUP BY</code> and <code>ORDER BY</code> with column names instead of position numbers. The exact rule and option names depend on the sqlfluff version. <code>sqlfluff rules</code> lists them.</li>
+</ul></div>
+<p>Also worthwhile (review rules, not a linter): no <code>SELECT *</code> in application code, every migration reversible, foreign keys and indexes named, no string concatenation with user input (SQL injection).</p>
+
+</section>
+
+<section class="card" id="nix">
+<span class="repo-tag">statix · deadnix · nixfmt</span>
+<h2>11. Nix</h2>
+<pre><code>statix check .            # anti-patterns (e.g. rec, unnecessary with, repeated keys)
+deadnix --fail .          # unused bindings
+nixfmt file.nix           # formatter</code></pre>
+<div class="checks"><strong>Built-in checks</strong>
+<ul>
+  <li><code>statix check</code>: anti-patterns such as <code>rec</code> sets, unnecessary <code>with</code>, repeated attribute paths, redundant <code>inherit</code> alternatives, empty <code>let</code> blocks.</li>
+  <li><code>deadnix --fail</code>: unused bindings, function arguments and <code>let</code> entries. <code>--fail</code> exits with an error code as soon as something is found.</li>
+  <li><code>nixfmt</code>: pure formatting, no semantic checks.</li>
+  <li>Additionally in CI: <code>nixfmt --check</code> and <code>nix flake check</code> (evaluates the flake and catches evaluation errors that statix does not see).</li>
+  <li>No naming rule: <code>camelCase</code> for attributes is not checked.</li>
+</ul></div>
+<p>There is no config file. <code>statix</code> optionally reads <code>statix.toml</code>. The default behavior is already sensible.</p>
+
+</section>
+
+<section class="card" id="web_docs">
+<span class="repo-tag">html · css · yaml · markdown</span>
+<h2>12. HTML, CSS, YAML, Markdown</h2>
+<span class="file">configs/.htmlhintrc</span>
+<pre><code>{
+  "doctype-first": true,
+  "title-require": true,
+  "tagname-lowercase": true,
+  "attr-lowercase": true,
+  "attr-value-double-quotes": true,
+  "attr-no-duplication": true,
+  "tag-pair": true,
+  "id-unique": true,
+  "id-class-value": "underline",
+  "src-not-empty": true,
+  "alt-require": true,
+  "spec-char-escape": true,
+  "inline-style-disabled": true,
+  "inline-script-disabled": true,
+  "html-lang-require": true,
+  "input-requires-label": true,
+  "attr-unsafe-chars": true,
+  "tagname-specialchars": true,
+  "space-tab-mixed-disabled": "space"
+}</code></pre>
+<div class="checks"><strong>Built-in checks</strong>
+<ul>
+  <li><strong>Document structure:</strong> <code>&lt;!DOCTYPE&gt;</code> first, <code>&lt;title&gt;</code> present, tags closed in pairs.</li>
+  <li><strong>Spelling:</strong> tag and attribute names in lower case, attribute values in double quotes, no duplicate attributes.</li>
+  <li><strong>IDs and classes:</strong> IDs unique, values in <code>snake_case</code> style (<code>id-class-value: underline</code>).</li>
+  <li><strong>Content:</strong> <code>src</code> not empty, <code>alt</code> required on images, special characters such as <code>&lt;</code> and <code>&amp;</code> escaped.</li>
+  <li><strong>Style:</strong> no <code>style="..."</code> on elements.</li>
+  <li><strong>Security and accessibility:</strong> no inline <code>&lt;script&gt;</code> (makes a Content Security Policy easier), <code>lang</code> attribute on the <code>&lt;html&gt;</code> tag, <code>&lt;input&gt;</code> needs a <code>&lt;label&gt;</code>, no unsafe characters in attribute values, no special characters in tag names, do not mix tabs and spaces for indentation. htmlhint only covers accessibility at a basic level. For more, see <code>pa11y</code> in section 17.</li>
+</ul></div>
+
+<span class="file">configs/.stylelintrc.json</span>
+<pre><code>{
+  "extends": ["stylelint-config-standard"],
+  "ignoreFiles": ["node_modules/**", "dist/**", "build/**", "coverage/**"],
+  "reportNeedlessDisables": true,
+  "reportInvalidScopeDisables": true,
+  "reportDescriptionlessDisables": true,
+  "rules": {
+    "selector-class-pattern": ["^[a-z][a-z0-9]*(_[a-z0-9]+)*$", { "message": "Class names in snake_case" }],
+    "keyframes-name-pattern": ["^[a-z][a-z0-9]*(_[a-z0-9]+)*$", { "message": "Keyframes in snake_case" }],
+    "custom-property-pattern": ["^[a-z][a-z0-9]*(_[a-z0-9]+)*$", { "message": "Custom properties in snake_case" }],
+
+    "selector-max-id": 0,
+    "selector-max-compound-selectors": 3,
+    "selector-max-specificity": "0,3,0",
+    "selector-no-qualifying-type": true,
+    "max-nesting-depth": 3,
+    "declaration-no-important": true,
+    "color-named": "never",
+    "comment-word-disallowed-list": [["/todo/i", "/fixme/i", "/xxx/i", "/hack/i"], { "message": "No placeholder comments" }]
+  }
+}</code></pre>
+<div class="checks"><strong>Built-in checks</strong>
+<ul>
+  <li><strong>Base <code>stylelint-config-standard</code>:</strong> syntax errors, unknown properties, units and pseudo-classes, duplicate selectors and properties, <code>no-descending-specificity</code> (a later rule with lower specificity gets overridden), short hex colors, <code>0</code> without unit, vendor prefixes only where needed, modern notation (e.g. <code>rgb()</code> without commas), empty blocks, invalid font families without a generic fallback.</li>
+  <li><strong>Names:</strong> classes, keyframes and custom properties in <code>snake_case</code>. The config defaults would otherwise require kebab-case.</li>
+  <li><strong>Specificity and structure:</strong> no ID selectors, at most 3 compound selectors in a row, specificity at most <code>0,3,0</code>, no type qualification (<code>div.card</code>), nesting at most 3 deep.</li>
+  <li><strong>Error-prone code:</strong> <code>!important</code> forbidden, named colors (<code>red</code>) forbidden, colors as hex or function.</li>
+  <li><strong>Placeholders:</strong> comments with <code>TODO</code>, <code>FIXME</code>, <code>XXX</code>, <code>HACK</code> forbidden.</li>
+  <li><strong>Rule suppression:</strong> <code>stylelint-disable</code> needs a description, must be necessary and may only cover valid scopes (<code>report*Disables</code>).</li>
+  <li><strong>Formatting:</strong> handled by Prettier. stylelint's stylistic rules have been deprecated since version 15 and are not included. For SCSS additionally use <code>stylelint-config-standard-scss</code>.</li>
+</ul></div>
+
+<span class="file">configs/.yamllint.yml</span>
+<pre><code>extends: default
+rules:
+  line-length: { max: 120, level: warning }
+  document-start: disable
+  truthy: { allowed-values: ["true", "false"], check-keys: false }   # "on:" in GitHub Actions
+  new-lines: { type: unix }
+  empty-values: { forbid-in-block-mappings: true, forbid-in-flow-mappings: true }
+  octal-values: enable
+  indentation: { spaces: 2, indent-sequences: consistent }
+  comments: { min-spaces-from-content: 1 }</code></pre>
+<div class="checks"><strong>Built-in checks</strong>
+<ul>
+  <li><strong>yamllint's <code>default</code> preset:</strong> syntax errors, duplicate keys, trailing spaces, newline at end of file, empty values, consistent bracket and colon spacing, comment format, line length and more.</li>
+  <li><strong>Indentation:</strong> 2 spaces, sequences consistently indented or not within a file.</li>
+  <li><strong>Line length:</strong> warning from 120 characters.</li>
+  <li><strong>Comments:</strong> at least one space between content and <code>#</code>.</li>
+  <li><strong>Stricter than the default:</strong> only <code>true</code>/<code>false</code> as boolean values (no <code>yes</code>, <code>no</code>, <code>on</code>, <code>off</code>), Unix line endings, no empty values (<code>key:</code> without content), octal numbers such as <code>0755</code> are reported.</li>
+  <li><strong>Exempt:</strong> <code>---</code> at the start of a document is not required, and <code>on</code>/<code>yes</code> as keys (GitHub Actions) are not flagged (<code>truthy</code> only checks values).</li>
+</ul></div>
+
+<span class="file">configs/.markdownlint-cli2.jsonc</span>
+<pre><code>{
+  "config": {
+    "default": true,
+    "MD013": false,                   // line length: prose may be long
+    "MD024": { "siblings_only": true },
+    "MD033": false,                   // HTML in Markdown allowed
+    "MD041": true,
+    "MD003": { "style": "atx" },
+    "MD004": { "style": "dash" },
+    "MD046": { "style": "fenced" },
+    "MD048": { "style": "backtick" },
+    "MD049": { "style": "asterisk" },
+    "MD050": { "style": "asterisk" }
+  },
+  "ignores": ["node_modules/**", "CHANGELOG.md"]
+}</code></pre>
+<div class="checks"><strong>Built-in checks</strong>
+<ul>
+  <li><strong>All default markdownlint rules</strong> (<code>default: true</code>): heading level order, consistent heading and list style, list indentation, blank lines around headings, lists and code blocks, no trailing spaces, language on code blocks, no bare URLs, no empty links, file ends with a newline.</li>
+  <li><code>MD013</code> (line length) is off because prose may have long lines.</li>
+  <li><code>MD024</code> (duplicate headings) only forbids duplicates under the same parent heading.</li>
+  <li><code>MD033</code> (HTML in Markdown) is allowed.</li>
+  <li><code>MD041</code>: the first line must be a top-level heading.</li>
+  <li><code>MD003</code>/<code>MD004</code>/<code>MD046</code>/<code>MD048</code>/<code>MD049</code>/<code>MD050</code> enforce a consistent style: <code>#</code> headings, <code>-</code> for lists, fenced code blocks with <code>```</code>, backtick fences, <code>*</code> for emphasis.</li>
+  <li><code>node_modules/</code> and <code>CHANGELOG.md</code> are not checked.</li>
+</ul></div>
+
+</section>
+
+<section class="card" id="pi_extension">
+<span class="repo-tag">pi_lint_gate</span>
+<h2>13. pi extension: lint gate</h2>
+<p>The extension hooks into <code>tool_result</code> of the <code>write</code> and <code>edit</code> tools. It lints the file and appends errors to the result. On <code>agent_settled</code> it applies autofix and formatters. Which commands run for which file extension is defined in <code>configs/lint_gate.json</code>. All linter configs are bundled in the extension folder. New languages therefore need no code change. The extension is shipped as a <strong>pi package</strong> (see below). Extensions run with full permissions, so review third-party code before using it.</p>
+
+<h3>Extension folder in the user home</h3>
+<p>The extension lives in <code>~/.pi/agent/extensions/pi_lint_gate/</code>. pi automatically discovers folders there that have a <code>package.json</code> with a <code>pi</code> field. The folder contains the extension, <strong>all linter configs</strong> (<code>configs/</code>) and the JavaScript linters including plugins as <code>dependencies</code>. pi supplies the pi packages itself, and they belong in <code>peerDependencies</code>.</p>
+<pre><code>pi_lint_gate/
+├── package.json
+├── extensions/
+│   └── lint_gate.ts
+└── configs/                   # see section 4
+    ├── lint_gate.json
+    ├── settings.json
+    └── eslint.config.mjs, ruff.toml, checkstyle.xml, ...</code></pre>
+<span class="file">pi_lint_gate/package.json</span>
+<pre><code>{
+  "name": "pi_lint_gate",
+  "version": "0.1.0",
+  "type": "module",
+  "keywords": ["pi-package"],
+  "pi": { "extensions": ["./extensions/lint_gate.ts"] },
+  "dependencies": {
+    "@eslint-community/eslint-plugin-eslint-comments": "^4",
+    "@eslint/js": "^9",
+    "@ls-lint/ls-lint": "^2",
+    "eslint": "^9",
+    "eslint-config-prettier": "^10",
+    "eslint-import-resolver-typescript": "^4",
+    "eslint-plugin-import-x": "^4",
+    "eslint-plugin-security": "^3",
+    "eslint-plugin-sonarjs": "^3",
+    "eslint-plugin-unicorn": "^59",
+    "globals": "^16",
+    "htmlhint": "^1",
+    "markdownlint-cli2": "^0.18",
+    "prettier": "^3",
+    "stylelint": "^16",
+    "stylelint-config-standard": "^38",
+    "typescript": "^5",
+    "typescript-eslint": "^8"
+  },
+  "peerDependencies": { "@earendil-works/pi-coding-agent": "*" }
+}</code></pre>
+<pre><code># Option 1: directly into the extension folder in the user home
+git clone git@github.com:YOUR_NAME/pi_lint_gate.git ~/.pi/agent/extensions/pi_lint_gate
+cd ~/.pi/agent/extensions/pi_lint_gate &amp;&amp; npm install --ignore-scripts
+
+# Option 2: as a pi package (pi installs the dependencies itself)
+pi install git:github.com/YOUR_NAME/pi_lint_gate@v0.1.0
+
+# for one project only (writes to .pi/settings.json, requires project trust)
+pi install -l git:github.com/YOUR_NAME/pi_lint_gate@v0.1.0</code></pre>
+
+<h3>How the extension finds the configs</h3>
+<p>The commands in <code>lint_gate.json</code> contain placeholders that the extension resolves before starting a tool:</p>
+<table>
+  <tr><th>Placeholder</th><th>Replaced by</th></tr>
+  <tr><td><code>{config:NAME}</code></td><td><code>PROJECT_ROOT/.pi/config/linter_gate_config/NAME</code> if that file exists, otherwise <code>configs/NAME</code> in the extension folder</td></tr>
+  <tr><td><code>{bin:NAME}</code></td><td><code>node_modules/.bin/NAME</code> in the extension folder, then in the project, otherwise <code>NAME</code> from the <code>PATH</code></td></tr>
+  <tr><td><code>{package_root}</code></td><td>Path of the extension folder</td></tr>
+  <tr><td><code>{file}</code></td><td>the file to check (relative to the project)</td></tr>
+</table>
+<p>The override applies per file. If the project only has a <code>.sqlfluff</code> under <code>.pi/config/linter_gate_config/</code>, the project uses that one and the bundled configs for everything else. Because ESLint and stylelint resolve their plugins relative to the config file, they find the plugins in the extension folder. An override config in the project therefore has to bring its own plugins (<code>node_modules</code> in the project).</p>
+
+<h3>Tools: what <code>pi install</code> installs and what it does not</h3>
+<table>
+  <tr><th>What</th><th>Installed by <code>pi install</code>?</th><th>How instead</th></tr>
+  <tr><td>The extension itself</td><td>Yes</td><td>—</td></tr>
+  <tr><td>npm <code>dependencies</code> of the package</td><td>Yes (npm and git sources). These are ESLint, Prettier, stylelint, htmlhint, markdownlint, ls-lint and all plugins.</td><td>For a clone into the extension folder: <code>npm install</code> there</td></tr>
+  <tr><td>ruff, sqlfluff, yamllint</td><td>No (Python programs)</td><td><code>/lint_setup</code> (pipx) or <code>flake.nix</code></td></tr>
+  <tr><td>checkstyle, phpcs, statix, deadnix, nixfmt</td><td>No (system programs)</td><td>Nix dev shell or package manager. <code>/lint_setup</code> only prints the hint.</td></tr>
+</table>
+<p>A <code>postinstall</code> script in the package would be the way to install the tools automatically. It fails because of pi itself: the recommended pi installer and the documented variant use <code>--ignore-scripts</code>. Scripts therefore do not run, and silently installing programs during a package install is risky anyway. Instead, the extension checks at startup which tools are missing and offers installation with <code>/lint_setup</code> <strong>after confirmation</strong>.</p>
+<p>The tools are defined as data in the config (<code>tools</code>: <code>probe</code> checks existence, <code>install</code> is the command, <code>hint</code> is the note when there is no portable command). Each language lists the tools it needs under <code>requires</code>.</p>
+
+<span class="file">pi_lint_gate/extensions/lint_gate.ts</span>
+<pre><code>import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, extname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+type Cmd = string[];
+type Tool = { probe: Cmd; install?: Cmd; hint?: string };
+type Language = { extensions: string[]; requires?: string[]; check: Cmd[]; fix?: Cmd[] };
+type Settings = {
+  enabled: boolean;
+  watchedTools: string[];
+  ignorePaths: string[];
+  maxLines: number;
+  timeoutMs: number;
+  maxGateRounds: number;
+  autofixOnSettle: boolean;
+  startupToolCheck: boolean;
+  probeTimeoutMs: number;
+  installTimeoutMs: number;
+};
+type Rules = {
+  requires: string[];
+  always: Cmd[];
+  onWrite: Cmd[];
+  tools: Record&lt;string, Tool&gt;;
+  languages: Record&lt;string, Language&gt;;
+};
+type Config = Settings &amp; Rules;
+
+const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+const bundledDir = join(packageRoot, "configs");
+const overrideDir = (cwd: string): string =&gt; join(cwd, ".pi", "config", "linter_gate_config");
+
+// The project file wins, otherwise the bundled one from the extension folder applies.
+const configPath = (name: string, cwd: string): string =&gt; {
+  const local = join(overrideDir(cwd), name);
+  return existsSync(local) ? local : join(bundledDir, name);
+};
+
+const binPath = (name: string, cwd: string): string =&gt;
+  [join(packageRoot, "node_modules", ".bin"), join(cwd, "node_modules", ".bin")]
+    .map((dir) =&gt; join(dir, name))
+    .find((path) =&gt; existsSync(path)) ?? name;
+
+const expand = (arg: string, cwd: string, file: string): string =&gt;
+  arg
+    .replaceAll("{file}", file)
+    .replaceAll("{package_root}", packageRoot)
+    .replace(/\{config:([^}]+)\}/g, (_match, name: string) =&gt; configPath(name, cwd))
+    .replace(/\{bin:([^}]+)\}/g, (_match, name: string) =&gt; binPath(name, cwd));
+
+const fill = (cmds: Cmd[], cwd: string, file = ""): Cmd[] =&gt;
+  cmds.map((cmd) =&gt; cmd.map((arg) =&gt; expand(arg, cwd, file)));
+
+const readJson = (path: string): Partial&lt;Config&gt; | undefined =&gt; {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return undefined;
+  }
+};
+
+// Defaults from the extension folder, overridden by the project. Re-read on every event.
+function loadConfig(cwd: string): Config | undefined {
+  const base = readJson(join(bundledDir, "lint_gate.json")) as Rules | undefined;
+  const defaults = readJson(join(bundledDir, "settings.json")) as Settings | undefined;
+  if (!base || !defaults) return undefined;
+  const local = readJson(join(overrideDir(cwd), "lint_gate.json")) ?? {};
+  const settings = { ...defaults, ...readJson(join(overrideDir(cwd), "settings.json")) };
+  const languages = Object.fromEntries(
+    Object.entries({ ...base.languages, ...local.languages }).filter(([, lang]) =&gt; lang !== null),
+  );
+  const config = { ...base, ...local, ...settings, tools: { ...base.tools, ...local.tools }, languages } as Config;
+  return config.enabled ? config : undefined;
+}
+
+const findLanguage = (config: Config, file: string): Language | undefined =&gt;
+  Object.values(config.languages).find((lang) =&gt; lang.extensions.includes(extname(file)));
+
+const isIgnored = (config: Config, rel: string): boolean =&gt;
+  config.ignorePaths.some((prefix) =&gt; rel.startsWith(prefix) || rel.includes(`/${prefix}`));
+
+export default function (pi: ExtensionAPI) {
+  const touched = new Set&lt;string&gt;();
+  let gateRounds = 0;
+
+  async function run(cmds: Cmd[], cwd: string, timeoutMs: number, signal?: AbortSignal): Promise&lt;string&gt; {
+    const out: string[] = [];
+    for (const [bin, ...args] of cmds) {
+      try {
+        const r = await pi.exec(bin, args, { cwd, signal, timeout: timeoutMs });
+        if (r.code !== 0) out.push(`${r.stdout}${r.stderr}`.trim());
+      } catch {
+        out.push(`[lint_gate] ${bin} is not executable or not installed`);
+      }
+    }
+    return out.filter(Boolean).join("\n");
+  }
+
+  const shorten = (report: string, maxLines: number): string =&gt; {
+    const lines = report.split("\n");
+    const more = lines.length &gt; maxLines ? `\n... ${lines.length - maxLines} more lines` : "";
+    return `${lines.slice(0, maxLines).join("\n")}${more}`;
+  };
+
+  function lintFile(config: Config, cwd: string, rel: string, onWrite: boolean, signal?: AbortSignal): Promise&lt;string&gt; {
+    const lang = findLanguage(config, rel);
+    const cmds = [
+      ...(lang ? fill(lang.check, cwd, rel) : []),
+      ...fill(config.always, cwd, rel),
+      ...(onWrite ? fill(config.onWrite, cwd) : []),
+    ];
+    return run(cmds, cwd, config.timeoutMs, signal);
+  }
+
+  pi.on("tool_result", async (event, ctx) =&gt; {
+    const config = loadConfig(ctx.cwd);
+    if (!config || event.isError || !config.watchedTools.includes(event.toolName)) return;
+
+    const path = (event.input as { path?: string }).path;
+    if (!path) return;
+
+    const rel = relative(ctx.cwd, resolve(ctx.cwd, path));
+    if (isIgnored(config, rel)) return;
+    if (findLanguage(config, rel)) touched.add(rel);
+
+    const report = await lintFile(config, ctx.cwd, rel, event.toolName === "write", ctx.signal);
+    if (!report) return;
+
+    return {
+      content: [
+        ...event.content,
+        { type: "text", text: `\n\nLINT ERRORS in ${rel}. Fix them without disabling rules:\n${shorten(report, config.maxLines)}` },
+      ],
+    };
+  });
+
+  pi.on("agent_settled", async (_event, ctx) =&gt; {
+    const config = loadConfig(ctx.cwd);
+    for (const rel of touched) {
+      const fix = config ? findLanguage(config, rel)?.fix : undefined;
+      if (config?.autofixOnSettle &amp;&amp; fix) await run(fill(fix, ctx.cwd, rel), ctx.cwd, config.timeoutMs);
+    }
+    touched.clear();
+    gateRounds = 0;
+  });
+
+  // Gate: do not finish while checked files still have lint errors.
+  pi.on("agent_before_settle", async (event, ctx) =&gt; {
+    const config = loadConfig(ctx.cwd);
+    if (!config || gateRounds &gt;= config.maxGateRounds) return;
+
+    const reports: string[] = [];
+    for (const rel of touched) {
+      if (!existsSync(join(ctx.cwd, rel))) continue;
+      const report = await lintFile(config, ctx.cwd, rel, false, ctx.signal);
+      if (report) reports.push(`${rel}:\n${shorten(report, config.maxLines)}`);
+    }
+    if (reports.length === 0) return;
+
+    gateRounds += 1;
+    return {
+      entries: [
+        ...event.entries,
+        {
+          type: "custom_message",
+          customType: "lint_gate",
+          content: `You are not done yet: lint errors remain (round ${gateRounds}/${config.maxGateRounds}). Fix them without disabling rules:\n\n${reports.join("\n\n")}`,
+          display: true,
+        },
+      ],
+      continue: true,
+    };
+  });
+
+  async function findMissing(config: Config, cwd: string): Promise&lt;[string, Tool][]&gt; {
+    const names = new Set([
+      ...config.requires,
+      ...Object.values(config.languages).flatMap((lang) =&gt; lang.requires ?? []),
+    ]);
+    const missing: [string, Tool][] = [];
+    for (const name of names) {
+      const tool = config.tools[name];
+      if (!tool) continue;
+      const [bin, ...args] = fill([tool.probe], cwd)[0];
+      try {
+        const r = await pi.exec(bin, args, { cwd, timeout: config.probeTimeoutMs });
+        if (r.code !== 0) missing.push([name, tool]);
+      } catch {
+        missing.push([name, tool]);
+      }
+    }
+    return missing;
+  }
+
+  pi.on("session_start", async (event, ctx) =&gt; {
+    const config = loadConfig(ctx.cwd);
+    if (event.reason !== "startup" || !ctx.hasUI || !config?.startupToolCheck) return;
+    const missing = await findMissing(config, ctx.cwd);
+    if (missing.length &gt; 0) {
+      ctx.ui.notify(`Missing linters: ${missing.map(([name]) =&gt; name).join(", ")}. Install them with /lint_setup.`, "warning");
+    }
+  });
+
+  pi.registerCommand("lint_setup", {
+    description: "Check for missing linters and install them after confirmation",
+    handler: async (_args, ctx) =&gt; {
+      const config = loadConfig(ctx.cwd);
+      if (!config) return ctx.ui.notify("lint_gate: no configuration found or extension disabled", "error");
+      const missing = await findMissing(config, ctx.cwd);
+      if (missing.length === 0) return ctx.ui.notify("All linters present", "info");
+
+      const done = new Set&lt;string&gt;();
+      for (const [name, tool] of missing) {
+        if (!tool.install) {
+          ctx.ui.notify(`${name}: ${tool.hint ?? "install manually"}`, "warning");
+          continue;
+        }
+        const [bin, ...args] = fill([tool.install], ctx.cwd)[0];
+        const command = [bin, ...args].join(" ");
+        if (done.has(command)) continue;
+        done.add(command);
+        if (!(await ctx.ui.confirm(`Install ${name}?`, command))) continue;
+
+        const r = await pi.exec(bin, args, { cwd: ctx.cwd, timeout: config.installTimeoutMs });
+        const ok = r.code === 0;
+        ctx.ui.notify(ok ? `${name} installed` : `${name} failed: ${r.stderr.slice(0, 300)}`, ok ? "info" : "error");
+      }
+    },
+  });
+}</code></pre>
+<h3>Gate: do not finish while lint errors remain</h3>
+<p>The feedback in the tool result is only a hint. A weak model can ignore it and end its answer anyway. The <code>agent_before_settle</code> hook is therefore the last line of defense before the run ends:</p>
+<ol>
+  <li>The extension lints all files changed during the run once more (<code>check</code> and <code>always</code>). It skips files that have been deleted in the meantime.</li>
+  <li>If errors remain, it appends a message with the findings to the session and requests another round with <code>continue: true</code>. The model keeps working and keeps its context.</li>
+  <li>The counter <code>gateRounds</code> limits this to <code>maxGateRounds</code> rounds (default 3, configurable in <code>settings.json</code>, <code>0</code> disables the gate). Without a limit, a model that cannot solve the error could run forever. After that pi ends the run despite open errors. They are then only caught by pre-commit and CI.</li>
+  <li>Only after that (<code>agent_settled</code>) do autofix and formatters run and the counter is reset.</li>
+</ol>
+<p>The gate only checks files with a recognized language that the agent changed itself. Existing errors in other files are left alone. The shape of the return value (<code>entries</code> with <code>custom_message</code>, <code>continue</code>) comes from the pi documentation and has not been verified against your pi version.</p>
+
+<h3>Parameters: <code>configs/settings.json</code></h3>
+<p>General settings that have nothing to do with a specific language live in their own file in the extension's config folder. A project overrides individual values in <code>PROJECT_ROOT/.pi/config/linter_gate_config/settings.json</code>. The extension re-reads the file on every event.</p>
+<span class="file">configs/settings.json</span>
+<pre><code>{
+  "enabled": true,
+  "watchedTools": ["write", "edit"],
+  "ignorePaths": ["node_modules/", "dist/", "build/", "coverage/", ".git/", ".pi/"],
+  "maxLines": 40,
+  "timeoutMs": 30000,
+  "maxGateRounds": 3,
+  "autofixOnSettle": true,
+  "startupToolCheck": true,
+  "probeTimeoutMs": 15000,
+  "installTimeoutMs": 300000
+}</code></pre>
+<table>
+  <tr><th>Parameter</th><th>Default</th><th>Meaning</th></tr>
+  <tr><td><code>enabled</code></td><td><code>true</code></td><td>Master switch. <code>false</code> disables the whole extension for the project.</td></tr>
+  <tr><td><code>watchedTools</code></td><td><code>write</code>, <code>edit</code></td><td>pi tools after which linting runs. Useful if a tool is named differently or a custom write tool is added.</td></tr>
+  <tr><td><code>ignorePaths</code></td><td>Build, dependency and tool folders</td><td>Paths (relative to the project) that are never checked. An entry counts as a prefix and as any subfolder.</td></tr>
+  <tr><td><code>maxLines</code></td><td><code>40</code></td><td>Lines of lint output per file that go to the model. Lower it for small context windows.</td></tr>
+  <tr><td><code>timeoutMs</code></td><td><code>30000</code></td><td>Time limit per linter call. Raise it for large files or slow machines.</td></tr>
+  <tr><td><code>maxGateRounds</code></td><td><code>3</code></td><td>How many extra rounds the gate forces before finishing. <code>0</code> disables the gate.</td></tr>
+  <tr><td><code>autofixOnSettle</code></td><td><code>true</code></td><td>Autofix and formatters at the end of the run. <code>false</code> if pi should not modify files afterwards.</td></tr>
+  <tr><td><code>startupToolCheck</code></td><td><code>true</code></td><td>Check for missing linters at startup and warn. With <code>false</code> the check is skipped, <code>/lint_setup</code> still works.</td></tr>
+  <tr><td><code>probeTimeoutMs</code></td><td><code>15000</code></td><td>Time limit for the existence check of a tool (<code>probe</code>).</td></tr>
+  <tr><td><code>installTimeoutMs</code></td><td><code>300000</code></td><td>Time limit for an install command from <code>/lint_setup</code>.</td></tr>
+</table>
+<p>Example for a project where the gate should be stricter and <code>dist/</code> and <code>generated/</code> should be ignored (file <code>.pi/config/linter_gate_config/settings.json</code>):</p>
+<pre><code>{
+  "maxGateRounds": 5,
+  "ignorePaths": ["node_modules/", "dist/", "generated/", ".git/", ".pi/"]
+}</code></pre>
+<p>Lists such as <code>ignorePaths</code> are replaced completely, not extended.</p>
+
+<h3>Languages and tools as data: <code>configs/lint_gate.json</code></h3>
+<p>The extension contains no language logic. All languages are defined in this JSON file in the extension folder. <code>{file}</code> is replaced by the file path, <code>{config:NAME}</code> and <code>{bin:NAME}</code> are resolved as described above. <code>check</code> runs after every <code>write</code>/<code>edit</code>, <code>fix</code> (optional) at the end of the run. <code>onWrite</code> only runs when files are created or overwritten. <code>always</code> runs for every checked file regardless of its extension (here: spell checking with <code>typos</code>). <code>requires</code> at the top level lists tools that are needed independent of the language. A command with a non-zero exit code counts as an error and its output goes to the model.</p>
+<p><strong>Project overrides:</strong> A file <code>PROJECT_ROOT/.pi/config/linter_gate_config/lint_gate.json</code> is layered on top, but only if it exists. It replaces languages and tools of the same name, adds new ones, and <code>"python": null</code> disables a language. It only contains what deviates from the default. The same directory can contain any other config file using the names from <code>configs/</code>. <code>lint_gate.json</code> and <code>settings.json</code> are layered key by key over the defaults (it is enough to list the deviating parameters). All other config files replace the bundled file of the same name completely.</p>
+<span class="file">configs/lint_gate.json</span>
+<pre><code>{
+  "onWrite": [["{bin:ls-lint}", "--config", "{config:.ls-lint.yml}"]],
+  "always": [["typos", "{file}"]],
+  "requires": ["ls_lint", "typos"],
+  "tools": {
+    "eslint": { "probe": ["{bin:eslint}", "--version"], "install": ["npm", "install", "--prefix", "{package_root}", "--ignore-scripts"] },
+    "prettier": { "probe": ["{bin:prettier}", "--version"], "install": ["npm", "install", "--prefix", "{package_root}", "--ignore-scripts"] },
+    "htmlhint": { "probe": ["{bin:htmlhint}", "--version"], "install": ["npm", "install", "--prefix", "{package_root}", "--ignore-scripts"] },
+    "markdownlint": { "probe": ["{bin:markdownlint-cli2}", "--help"], "install": ["npm", "install", "--prefix", "{package_root}", "--ignore-scripts"] },
+    "ls_lint": { "probe": ["{bin:ls-lint}", "--version"], "install": ["npm", "install", "--prefix", "{package_root}", "--ignore-scripts"] },
+    "stylelint": { "probe": ["{bin:stylelint}", "--version"], "install": ["npm", "install", "--prefix", "{package_root}", "--ignore-scripts"] },
+    "ruff": { "probe": ["ruff", "--version"], "install": ["pipx", "install", "ruff"] },
+    "sqlfluff": { "probe": ["sqlfluff", "--version"], "install": ["pipx", "install", "sqlfluff"] },
+    "yamllint": { "probe": ["yamllint", "--version"], "install": ["pipx", "install", "yamllint"] },
+    "checkstyle": { "probe": ["checkstyle", "--version"], "hint": "brew install checkstyle | apt install checkstyle | nix: pkgs.checkstyle" },
+    "phpcs": { "probe": ["phpcs", "--version"], "hint": "composer global require squizlabs/php_codesniffer (and add ~/.composer/vendor/bin to PATH)" },
+    "statix": { "probe": ["statix", "--version"], "hint": "nix profile add nixpkgs#statix" },
+    "deadnix": { "probe": ["deadnix", "--version"], "hint": "nix profile add nixpkgs#deadnix" },
+    "nixfmt": { "probe": ["nixfmt", "--version"], "hint": "nix profile add nixpkgs#nixfmt" },
+    "typos": { "probe": ["typos", "--version"], "hint": "cargo install typos-cli | brew install typos-cli | nix profile add nixpkgs#typos" }
+  },
+  "languages": {
+    "javascript_typescript": {
+      "extensions": [".js", ".mjs", ".cjs", ".ts", ".tsx"],
+      "requires": ["eslint", "prettier"],
+      "check": [["{bin:eslint}", "--config", "{config:eslint.config.mjs}", "--max-warnings=0", "{file}"]],
+      "fix": [["{bin:eslint}", "--config", "{config:eslint.config.mjs}", "--fix", "{file}"], ["{bin:prettier}", "--config", "{config:.prettierrc.json}", "--write", "{file}"]]
+    },
+    "python": {
+      "extensions": [".py"],
+      "requires": ["ruff"],
+      "check": [["ruff", "check", "--config", "{config:ruff.toml}", "{file}"]],
+      "fix": [["ruff", "check", "--fix", "--config", "{config:ruff.toml}", "{file}"], ["ruff", "format", "--config", "{config:ruff.toml}", "{file}"]]
+    },
+    "java": {
+      "extensions": [".java"],
+      "requires": ["checkstyle"],
+      "check": [["checkstyle", "-c", "{config:checkstyle.xml}", "{file}"]]
+    },
+    "php": {
+      "extensions": [".php"],
+      "requires": ["phpcs"],
+      "check": [["phpcs", "--standard={config:phpcs.xml}", "--report=emacs", "{file}"]],
+      "fix": [["phpcbf", "--standard={config:phpcs.xml}", "{file}"]]
+    },
+    "sql": {
+      "extensions": [".sql"],
+      "requires": ["sqlfluff"],
+      "check": [["sqlfluff", "lint", "--config", "{config:.sqlfluff}", "{file}"]],
+      "fix": [["sqlfluff", "fix", "--force", "--config", "{config:.sqlfluff}", "{file}"]]
+    },
+    "html": {
+      "extensions": [".html"],
+      "requires": ["htmlhint", "prettier"],
+      "check": [["{bin:htmlhint}", "--config", "{config:.htmlhintrc}", "{file}"]],
+      "fix": [["{bin:prettier}", "--config", "{config:.prettierrc.json}", "--write", "{file}"]]
+    },
+    "css": {
+      "extensions": [".css"],
+      "requires": ["stylelint", "prettier"],
+      "check": [["{bin:stylelint}", "--config", "{config:.stylelintrc.json}", "{file}"]],
+      "fix": [["{bin:stylelint}", "--config", "{config:.stylelintrc.json}", "--fix", "{file}"], ["{bin:prettier}", "--config", "{config:.prettierrc.json}", "--write", "{file}"]]
+    },
+    "yaml": {
+      "extensions": [".yml", ".yaml"],
+      "requires": ["yamllint"],
+      "check": [["yamllint", "-c", "{config:.yamllint.yml}", "-f", "parsable", "{file}"]]
+    },
+    "markdown": {
+      "extensions": [".md"],
+      "requires": ["markdownlint"],
+      "check": [["{bin:markdownlint-cli2}", "--config", "{config:.markdownlint-cli2.jsonc}", "{file}"]],
+      "fix": [["{bin:markdownlint-cli2}", "--config", "{config:.markdownlint-cli2.jsonc}", "--fix", "{file}"]]
+    },
+    "nix": {
+      "extensions": [".nix"],
+      "requires": ["statix", "deadnix", "nixfmt"],
+      "check": [["statix", "check", "{file}"], ["deadnix", "--fail", "{file}"]],
+      "fix": [["nixfmt", "{file}"]]
+    }
+  }
+}</code></pre>
+
+<h3>Adding a new language or format</h3>
+<p>Example: shell scripts (<code>.sh</code>) and TOML. The extension stays unchanged. The entries go into the file <code>lint_gate.json</code> in the project override folder <code>.pi/config/linter_gate_config/</code> (or into <code>configs/lint_gate.json</code> of the extension folder if they should apply everywhere).</p>
+<ol>
+  <li><strong>Add tool and language:</strong>
+<pre><code>"tools": {
+  "shellcheck": { "probe": ["shellcheck", "--version"], "hint": "apt install shellcheck | brew install shellcheck" },
+  "taplo": { "probe": ["taplo", "--version"], "hint": "cargo install taplo-cli --locked | brew install taplo" }
+},
+"languages": {
+  "shell": {
+    "extensions": [".sh"],
+    "requires": ["shellcheck"],
+    "check": [["shellcheck", "{file}"]]
+  },
+  "toml": {
+    "extensions": [".toml"],
+    "requires": ["taplo"],
+    "check": [["taplo", "check", "{file}"]],
+    "fix": [["taplo", "fmt", "{file}"]]
+  }
+}</code></pre></li>
+  <li><strong>Install the tool:</strong> run <code>/lint_setup</code> in pi.</li>
+  <li><strong>Put the tool's config</strong> into <code>configs/</code> of the extension folder (e.g. <code>.taplo.toml</code>) and reference it in the command with <code>{config:.taplo.toml}</code>.</li>
+  <li><strong>Add the file extension to <code>.ls-lint.yml</code></strong> (<code>.sh: snake_case</code>), otherwise the naming checker is blind to the format.</li>
+  <li><strong>Extend the CI run</strong> (script in <code>package.json</code> and hook in <code>.pre-commit-config.yaml</code>).</li>
+</ol>
+<p>Limits: Matching works by file extension. Files without an extension (<code>Dockerfile</code>, <code>Makefile</code>) are not recognized by the extension. That would require a <code>fileNames</code> field compared against <code>basename(file)</code> in <code>findLanguage</code>. Linters that only check whole projects (Maven, Gradle, <code>tsc</code>) do not fit the per-file loop and belong in <code>onWrite</code> (slow) or in CI.</p>
+
+<ul>
+  <li>Test the package first with <code>pi -e git:github.com/YOUR_NAME/pi_lint_gate@v0.1.0</code>. After installation via <code>pi install</code>, <code>/reload</code> reloads changes.</li>
+  <li>The model sees the lint error directly in the result of its <code>write</code>/<code>edit</code> call. No second prompt is needed.</li>
+  <li>I took the shapes of <code>event.input</code> and <code>event.content</code> from the pi documentation but did not verify them against your pi version. If they differ, a <code>console.log(event)</code> in the handler helps.</li>
+  <li>A ban on <code>eslint-disable</code>, <code>noqa</code>, <code>@SuppressWarnings</code> and <code>phpcs:ignore</code> can be added with a <code>tool_call</code> handler that blocks such strings in written content (<code>return { block: true, reason }</code>). The base version does not include this hook.</li>
+</ul>
+
+</section>
+
+<section class="card" id="ci">
+<span class="repo-tag">.pre-commit-config.yaml</span>
+<h2>14. pre-commit &amp; CI</h2>
+<span class="file">.pre-commit-config.yaml</span>
+<pre><code>repos:
+  - repo: local
+    hooks:
+      - id: lint_js
+        name: eslint, prettier, ls-lint
+        entry: npm run lint
+        language: system
+        pass_filenames: false
+      - id: lint_python
+        name: ruff
+        entry: npm run lint:py
+        language: system
+        pass_filenames: false
+      - id: lint_other
+        name: yamllint, sqlfluff, statix, deadnix
+        entry: npm run lint:other
+        language: system
+        pass_filenames: false
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: &lt;current_tag&gt;     # then: pre-commit autoupdate
+    hooks:
+      - id: gitleaks</code></pre>
+<p>Installation: <code>pre-commit install</code>. In CI the same runs as <code>npm run lint &amp;&amp; npm run lint:py &amp;&amp; npm run lint:other</code>. Additionally there (too slow for the pi loop): <code>mvn checkstyle:check spotbugs:check</code>, <code>phpstan</code>, <code>tsc --noEmit</code>. For dependencies and secrets, <code>npm audit</code>, <code>pip-audit</code> and <code>gitleaks</code> are worthwhile.</p>
+
+</section>
+
+<section class="card" id="testing">
+<span class="repo-tag">Verification</span>
+<h2>15. Testing</h2>
+<ol>
+  <li>Check the tools individually: <code>npx eslint --version; ruff --version; checkstyle --version; phpcs --version; sqlfluff --version; yamllint --version; statix --version</code></li>
+  <li>Create a deliberately bad file, e.g. <code>bad_file.ts</code> containing <code>var My_Var = 1; if (My_Var == 1) {}</code>. Expect messages for <code>no-var</code>, <code>eqeqeq</code> and <code>naming-convention</code>.</li>
+  <li>Test file names: <code>BadName.ts</code> must trigger <code>ls-lint</code> and <code>unicorn/filename-case</code>.</li>
+  <li>Start pi with <code>pi -e git:github.com/YOUR_NAME/pi_lint_gate@v0.1.0</code> (or just <code>pi</code> after <code>pi install</code>) and run <code>/lint_setup</code>. Only tools with a hint (and no install command) should still be reported. Then ask: "Create <code>src/demo.ts</code> with a function that uses <code>var</code>." The tool result should contain the <code>LINT ERRORS</code> block. The model should then fix the error.</li>
+  <li>In the end <code>demo.ts</code> must be formatted by Prettier (<code>agent_settled</code> hook).</li>
+  <li>Test the gate: set <code>maxGateRounds</code> to <code>1</code> in the project's <code>settings.json</code> and ask the model to create a variable with <code>var</code> in <code>src/demo.ts</code> and not to change anything afterwards. If it does not fix the error, pi must start exactly one additional round with the message "You are not done yet" and then finish.</li>
+</ol>
+
+</section>
+
+<section class="card" id="rationale">
+<span class="repo-tag">Rationale</span>
+<h2>16. Why these rules?</h2>
+<table>
+  <tr><th>Rule group</th><th>Origin</th><th>Benefit</th></tr>
+  <tr><td>Cyclomatic complexity ≤ 10, nesting ≤ 3, function length ≤ 60, parameters ≤ 4–5</td><td>McCabe, <em>Clean Code</em> (R. C. Martin), SonarQube defaults</td><td>Even a 7B–30B model can change small functions reliably. Large functions lead to errors.</td></tr>
+  <tr><td><code>eqeqeq</code>, <code>no-var</code>, <code>prefer-const</code>, <code>curly</code></td><td><em>JavaScript: The Good Parts</em>, Airbnb Style Guide</td><td>Typical JS pitfalls disappear</td></tr>
+  <tr><td><code>no-explicit-any</code>, <code>consistent-type-imports</code></td><td>typescript-eslint <em>strict</em></td><td>Models like to fall back to <code>any</code>. The rule preserves type safety.</td></tr>
+  <tr><td>Bandit (<code>S</code>), <code>eslint-plugin-security</code>, no <code>eval</code></td><td>OWASP Top 10</td><td>Injection and unsafe functions are detected early</td></tr>
+  <tr><td>Bugbear (<code>B</code>), SonarJS</td><td>Community bug patterns</td><td>Finds errors such as mutable default arguments or duplicate conditions</td></tr>
+  <tr><td><code>ERA</code> (commented-out code), <code>T20</code> (no print)</td><td>Clean code practice</td><td>Models often leave debug output and dead code behind</td></tr>
+  <tr><td>Checkstyle <code>EmptyCatchBlock</code>, <code>IllegalCatch</code>, <code>EqualsHashCode</code></td><td><em>Effective Java</em> (J. Bloch)</td><td>Prevents swallowed errors</td></tr>
+  <tr><td>PSR-12, no <code>var_dump</code>/<code>print_r</code></td><td>PHP-FIG</td><td>Consistent PHP style, no debug leftovers</td></tr>
+  <tr><td>sqlfluff: upper-case keywords, explicit aliases</td><td>SQL style guides (Mazur, GitLab)</td><td>Readable queries, less ambiguity</td></tr>
+  <tr><td>statix, deadnix</td><td>nixpkgs community</td><td>Avoids <code>rec</code> pitfalls and dead code</td></tr>
+  <tr><td>Gate before finishing</td><td>Own rule for agents</td><td>Weak models like to leave errors in place or disable rules instead of fixing the code</td></tr>
+</table>
+
+<h3>Recommended rollout order</h3>
+<ol>
+  <li>First set up and test only layers 1 and 2 for <strong>TS/JS and Python</strong>.</li>
+  <li>Then add <code>ls-lint</code>, Markdown, YAML and HTML (fast, little configuration).</li>
+  <li>After that Java, PHP, SQL and Nix. Each needs its own installation and config.</li>
+  <li>For many errors in existing code: initially keep rules as <code>"warn"</code>. Only switch to <code>"error"</code> when the code is clean. The extension uses <code>--max-warnings=0</code>, so warnings block there too. For existing code, relax the project's config via <code>.pi/config/linter_gate_config/lint_gate.json</code>.</li>
+</ol>
+
+</section>
+
+<section class="card" id="ai_checks">
+<span class="repo-tag">Additions</span>
+<h2>17. AI mistakes, compiler &amp; CI</h2>
+<p>This section collects what goes beyond the linter configs as best practice, especially for code written by a (local) model.</p>
+
+<h3>Typical AI mistakes and the matching check</h3>
+<table>
+  <tr><th>Failure mode</th><th>Check</th></tr>
+  <tr><td>Invented imports, packages or functions</td><td>ESLint <code>import-x/no-unresolved</code> and <code>no-extraneous-dependencies</code>, <code>tsc --noEmit</code>, Python: <code>deptry</code> (CI), PHP: PHPStan (unknown classes/methods), Java: compiler</td></tr>
+  <tr><td>Disabling rules instead of fixing code</td><td><code>eslint-comments</code> (reason required), <code>reportUnusedDisableDirectives</code>, ruff <code>PGH</code>/<code>RUF100</code>, Checkstyle regex against <code>@SuppressWarnings</code>, <code>ts-nocheck</code> forbidden</td></tr>
+  <tr><td>Unfinished code (<code>TODO</code>, placeholders)</td><td>ESLint <code>no-warning-comments</code>, ruff <code>FIX</code>, Checkstyle <code>TodoComment</code>, PHPCS <code>Generic.Commenting.Todo</code></td></tr>
+  <tr><td>Debug leftovers</td><td>ESLint <code>no-console</code>, ruff <code>T20</code>, Checkstyle regex on <code>System.out</code>, PHPCS <code>var_dump</code></td></tr>
+  <tr><td>Commented-out code</td><td>ruff <code>ERA</code> (there is no built-in rule for JS/Java/PHP)</td></tr>
+  <tr><td>Credentials in code</td><td><code>gitleaks</code> (pre-commit and CI), ruff <code>S105</code>-<code>S107</code>, <code>eslint-plugin-security</code></td></tr>
+  <tr><td>Typos in identifiers, comments, docs</td><td><code>typos</code> (runs in the extension for every file)</td></tr>
+  <tr><td>Tests deleted, skipped or weakened</td><td>Enforce minimum coverage in CI and block <code>.only</code>/<code>.skip</code> via plugin (e.g. <code>eslint-plugin-vitest</code>, <code>no-focused-tests</code>), Python <code>PT</code></td></tr>
+  <tr><td>Overly large, nested functions</td><td>Complexity and length rules in all configs</td></tr>
+  <tr><td>Unnecessary new dependencies</td><td><code>no-extraneous-dependencies</code>, review of the lockfile diff, <code>npm audit</code> / <code>pip-audit</code> / <code>composer audit</code> in CI</td></tr>
+  <tr><td>SQL injection, shell injection, unsafe functions</td><td>ruff <code>S</code> (incl. <code>S608</code>), <code>eslint-plugin-security</code>, <code>semgrep</code> with OWASP rules in CI</td></tr>
+</table>
+
+<h3>Compiler as linter: <code>tsconfig.json</code></h3>
+<p>Strict compiler options catch errors that ESLint cannot see without type information. <code>npm run typecheck</code> checks this project-wide (not in the pi loop).</p>
+<span class="file">tsconfig.json</span>
+<pre><code>{
+  "compilerOptions": {
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "verbatimModuleSyntax": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true
+  }
+}</code></pre>
+
+<h3>Editor baseline: <code>.editorconfig</code></h3>
+<p>Consistent line endings, encoding and indentation for all languages, before any linter kicks in.</p>
+<span class="file">.editorconfig</span>
+<pre><code>root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.{py,java,php}]
+indent_size = 4
+
+[Makefile]
+indent_style = tab</code></pre>
+
+<h3>Additional checks in CI</h3>
+<p>Too slow or too project-wide for the pi loop, but standard for experienced teams:</p>
+<table>
+  <tr><th>Language</th><th>Check</th><th>What it additionally finds</th></tr>
+  <tr><td>TS/JS</td><td><code>tsc --noEmit</code>, <code>knip</code>, <code>npm audit</code></td><td>Type errors, unused files/exports/dependencies, known vulnerabilities</td></tr>
+  <tr><td>Python</td><td><code>pyright --strict</code> or <code>mypy --strict</code>, <code>vulture</code>, <code>deptry</code>, <code>pip-audit</code></td><td>Type errors, dead code, missing or unused dependencies, vulnerabilities</td></tr>
+  <tr><td>Java</td><td><code>javac -Xlint:all -Werror</code>, SpotBugs, PMD, OWASP Dependency-Check</td><td>Compiler warnings, bytecode error patterns, vulnerabilities in libraries</td></tr>
+  <tr><td>PHP</td><td><code>phpstan analyse --level=max</code> with <code>phpstan-strict-rules</code>, <code>composer audit</code>, <code>composer validate --strict</code></td><td>Type errors, unknown symbols, vulnerabilities</td></tr>
+  <tr><td>SQL</td><td>Run migrations against a test DB, <code>sqlfluff lint</code> on all files</td><td>Syntax and schema errors the linter does not see</td></tr>
+  <tr><td>Nix</td><td><code>nix flake check</code>, <code>nixfmt --check</code></td><td>Evaluation errors, formatting deviations</td></tr>
+  <tr><td>HTML</td><td><code>pa11y</code> or <code>axe-core</code></td><td>Accessibility (contrast, ARIA, labels)</td></tr>
+  <tr><td>Markdown</td><td><code>lychee</code></td><td>Dead links</td></tr>
+  <tr><td>Cross-cutting</td><td><code>gitleaks</code>, <code>semgrep</code>, <code>actionlint</code> (GitHub workflows), <code>hadolint</code> (Dockerfiles), <code>shellcheck</code></td><td>Secrets, security patterns, CI and container errors</td></tr>
+  <tr><td>Tests</td><td>Minimum coverage (e.g. 80 %) and mutation testing for critical code</td><td>Weak or missing tests</td></tr>
+</table>
+<p>These tools are not listed in <code>configs/lint_gate.json</code>. If you want them in the pi loop already, add them as <code>always</code> or <code>onWrite</code> commands. Type checkers (<code>tsc</code>, <code>pyright</code>) belong rather at the end of the run. An <code>onWrite</code> entry slows down every file creation.</p>
+
+</section>
+
+  <footer class="page-foot">
+    Lint setup for the pi coding agent
+  </footer>
+
+</main>
+
+<button id="topBtn" class="fab hidden" aria-label="Scroll to top">To top ↑</button>
+<button id="tocBtn" class="fab hidden" aria-label="Open table of contents">
+  <span class="burger" aria-hidden="true"><span></span><span></span><span></span></span>
+</button>
+<div id="navScrim"></div>
+<nav id="navPanel" aria-label="Table of contents">
+  <h4>Contents</h4>
+  <ol>
+    <li><a href="#idea">1. Core idea</a></li>
+    <li><a href="#architecture">2. Architecture</a></li>
+    <li><a href="#requirements">3. Installation</a></li>
+    <li><a href="#structure">4. Project structure</a></li>
+    <li><a href="#naming">5. Naming conventions</a></li>
+    <li><a href="#js_ts">6. JS / TS</a></li>
+    <li><a href="#python">7. Python</a></li>
+    <li><a href="#java">8. Java</a></li>
+    <li><a href="#php">9. PHP</a></li>
+    <li><a href="#sql">10. SQL</a></li>
+    <li><a href="#nix">11. Nix</a></li>
+    <li><a href="#web_docs">12. HTML, CSS, YAML, Markdown</a></li>
+    <li><a href="#pi_extension">13. pi extension</a></li>
+    <li><a href="#ci">14. pre-commit &amp; CI</a></li>
+    <li><a href="#testing">15. Testing</a></li>
+    <li><a href="#rationale">16. Rule rationale</a></li>
+    <li><a href="#ai_checks">17. AI mistakes, compiler &amp; CI</a></li>
+  </ol>
+</nav>
+
+<script>
+(function () {
+  var toc = document.getElementById('toc');
+  var topBtn = document.getElementById('topBtn');
+  var tocBtn = document.getElementById('tocBtn');
+  var navPanel = document.getElementById('navPanel');
+  var navScrim = document.getElementById('navScrim');
+
+  function closeNav() {
+    document.body.classList.remove('nav-open');
+  }
+  tocBtn.addEventListener('click', function () {
+    document.body.classList.toggle('nav-open');
+  });
+  navScrim.addEventListener('click', closeNav);
+  navPanel.querySelectorAll('a').forEach(function (a) {
+    a.addEventListener('click', closeNav);
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') closeNav();
+  });
+
+  topBtn.addEventListener('click', function () {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+
+  function onScroll() {
+    var pastToc = window.scrollY > Math.max(120, toc.offsetTop + toc.offsetHeight - 40);
+    tocBtn.classList.toggle('hidden', !pastToc);
+    topBtn.classList.toggle('hidden', window.scrollY < 120);
+    if (!pastToc) closeNav();
+  }
+  window.addEventListener('scroll', onScroll, { passive: true });
+  onScroll();
+})();
+</script>
+</body>
+</html>
