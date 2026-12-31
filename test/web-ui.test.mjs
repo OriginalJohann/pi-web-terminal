@@ -22,6 +22,10 @@
 //      location; its browser already lives in ~/.cache/ms-playwright).
 //      A resolvable install whose browser is not executable is
 //      "unavailable" too (launch would fail opaquely) — HTTP mode.
+//      Deterministic opt-out: MIRROR_WEBUI_NO_BROWSER=1 forces HTTP mode even
+//      when a Playwright is resolvable — the dev box, whose resolvable
+//      headless-Chromium path it cannot survive (the driver OOMs it);
+//      browser mode is CI's check (CI never sets the var).
 //   2. HTTP-level (fallback when playwright is unavailable): the SAME
 //      page↔bridge endpoints the page's own scripts call, with the token
 //      the page would use (the /auth token from the throwaway token
@@ -64,6 +68,16 @@ const { WebSocket } = requirePkgRoot("ws"); // the package's declared runtime de
 // (if the developer installed it there) → pi's global install. All candidates
 // are probes, the first that loads wins; none available → HTTP mode.
 function loadPlaywright() {
+  // Deterministic opt-out: MIRROR_WEBUI_NO_BROWSER=1 forces HTTP mode even
+  // when a Playwright is resolvable. The dev box is exactly this case — it
+  // has a resolvable Playwright (the pi-playwright extension's global install,
+  // and/or a stray package-local copy) whose headless-Chromium path it cannot
+  // survive (the driver OOMs it); browser mode is CI's check, not the dev
+  // box's. CI never sets the var, so it always runs browser mode there.
+  if (process.env.MIRROR_WEBUI_NO_BROWSER) {
+    console.error("[test] MIRROR_WEBUI_NO_BROWSER set — running in HTTP mode (browser mode is CI's check)");
+    return null;
+  }
   const tried = [];
   const tries = [];
   if (process.env.MIRROR_WEBUI_PLAYWRIGHT)
