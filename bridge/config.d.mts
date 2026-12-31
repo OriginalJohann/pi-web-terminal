@@ -3,7 +3,11 @@
 
 export const CONFIG_FILENAME: "mirror.json";
 
-export const DEFAULT_CONFIG: { historyLimit: number; logging: boolean };
+export const DEFAULT_CONFIG: {
+  historyLimit: number;
+  logging: boolean;
+  maxOfferMb: number;
+};
 
 /**
  * Validate the user config; absent/malformed values fall back to defaults.
@@ -14,7 +18,11 @@ export const DEFAULT_CONFIG: { historyLimit: number; logging: boolean };
 export function loadConfig(
   callerDir: string,
   opts?: { log?: (msg: string) => void },
-): { historyLimit: number; logging: boolean };
+): {
+  historyLimit: number;
+  logging: boolean;
+  maxOfferMb: number;
+};
 
 /** Resolve the extension ROOT dir from a dir inside the extension. */
 export function resolveExtDir(callerDir: string): string;

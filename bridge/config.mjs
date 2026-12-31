@@ -31,12 +31,17 @@
 //                                the web UI can scroll back to). Default 20000.
 //   "logging":        bool    — write the bridge log (.runtime/bridge.log).
 //                                Default true.
+//   "maxOfferMb":     int >= 1 — the offer size cap (Web VII): the maximum
+//                                MiB the bridge accepts for a FILE OFFER,
+//                                enforced at offer time (offers.mjs). Default 100.
+//                                The extension passes it to the bridge child
+//                                as MIRROR_MAX_OFFER_MB (cf. MIRROR_HISTORY_LIMIT).
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 
 export const CONFIG_FILENAME = "mirror.json";
-export const DEFAULT_CONFIG = { historyLimit: 20000, logging: true };
+export const DEFAULT_CONFIG = { historyLimit: 20000, logging: true, maxOfferMb: 100 };
 
 // Resolve the package ROOT dir from a dir inside the extension. Walks up
 // three layouts:
@@ -111,5 +116,10 @@ export function loadConfig(callerDir, { log = () => {} } = {}) {
   }
   if (typeof obj.logging === "boolean") cfg.logging = obj.logging;
   else if (obj.logging !== undefined) log(`[config] "logging" must be a boolean — ignoring`);
+  if (typeof obj.maxOfferMb === "number" && Number.isInteger(obj.maxOfferMb) && obj.maxOfferMb >= 1) {
+    cfg.maxOfferMb = obj.maxOfferMb;
+  } else if (obj.maxOfferMb !== undefined) {
+    log(`[config] "maxOfferMb" must be an integer >= 1 — ignoring`);
+  }
   return cfg;
 }

@@ -344,7 +344,9 @@ function testConfig() {
   process.env.MIRROR_CONFIG_FILE = cfgFile;
   try {
     // ---- fresh install (no file anywhere): SEED from the built-in defaults
-    assert.deepStrictEqual(loadConfig(root), { historyLimit: 20000, logging: true }, "fresh install -> defaults");
+    // (maxOfferMb = the offer size cap, Web VII: default 100 MiB, same
+    // absent/malformed -> default rule as the other keys)
+    assert.deepStrictEqual(loadConfig(root), { historyLimit: 20000, logging: true, maxOfferMb: 100 }, "fresh install -> defaults");
     assert(fs.existsSync(cfgFile), "seeded file is a VISIBLE file to edit");
     assert.strictEqual(fs.statSync(cfgFile).mode & 0o777, 0o600, "seeded file mode 0600 (lives next to the secret)");
     const seeded = JSON.parse(fs.readFileSync(cfgFile, "utf8"));
@@ -358,31 +360,34 @@ function testConfig() {
     const oldFile = path.join(root2, "mirror.json");
     process.env.MIRROR_CONFIG_FILE = cfgFile2;
     fs.writeFileSync(oldFile, JSON.stringify({ historyLimit: 5000, logging: false }));
-    assert.deepStrictEqual(loadConfig(root2), { historyLimit: 5000, logging: false }, "old-location values are migrated");
+    assert.deepStrictEqual(loadConfig(root2), { historyLimit: 5000, logging: false, maxOfferMb: 100 }, "old-location values are migrated");
     assert.strictEqual(fs.readFileSync(cfgFile2, "utf8"), fs.readFileSync(oldFile, "utf8"), "migration copies the bytes (values preserved)");
     // the old location is IGNORED from then on (marker = the new file)
     fs.writeFileSync(oldFile, JSON.stringify({ historyLimit: 777, logging: true }));
-    assert.deepStrictEqual(loadConfig(root2), { historyLimit: 5000, logging: false }, "after migration the old location has no effect");
+    assert.deepStrictEqual(loadConfig(root2), { historyLimit: 5000, logging: false, maxOfferMb: 100 }, "after migration the old location has no effect");
     // reinstall-proof: wipe the WHOLE install dir (package root) — the
     // user-state file (and its values) survive
     fs.rmSync(root2, { recursive: true, force: true });
     fs.mkdirSync(root2, { recursive: true });
-    assert.deepStrictEqual(loadConfig(root2), { historyLimit: 5000, logging: false }, "reinstall (install-dir wipe) leaves config intact");
+    assert.deepStrictEqual(loadConfig(root2), { historyLimit: 5000, logging: false, maxOfferMb: 100 }, "reinstall (install-dir wipe) leaves config intact");
     fs.rmSync(root2, { recursive: true, force: true });
     fs.rmSync(stateDir2, { recursive: true, force: true });
     process.env.MIRROR_CONFIG_FILE = cfgFile;
     // ---- a hand-written user config: honored, partial, malformed (unchanged)
     fs.writeFileSync(cfgFile, JSON.stringify({ logging: false }));
-    assert.deepStrictEqual(loadConfig(root), { historyLimit: 20000, logging: false }, "partial file: logging off, default limit");
-    fs.writeFileSync(cfgFile, JSON.stringify({ historyLimit: 5000, logging: false }));
-    assert.deepStrictEqual(loadConfig(root), { historyLimit: 5000, logging: false }, "valid values are honored");
-    // malformed values are ignored, per-key (the good key is still honored)
-    fs.writeFileSync(cfgFile, JSON.stringify({ historyLimit: -3, logging: "yes" }));
-    assert.deepStrictEqual(loadConfig(root), { historyLimit: 20000, logging: true }, "invalid values fall back per key");
+    assert.deepStrictEqual(loadConfig(root), { historyLimit: 20000, logging: false, maxOfferMb: 100 }, "partial file: logging off, default limit");
+    fs.writeFileSync(cfgFile, JSON.stringify({ historyLimit: 5000, logging: false, maxOfferMb: 50 }));
+    assert.deepStrictEqual(loadConfig(root), { historyLimit: 5000, logging: false, maxOfferMb: 50 }, "valid values are honored");
+    // malformed values are ignored, per-key (the good key is still honored);
+    // maxOfferMb: same rule — absent/malformed -> 100, int >= 1 honored
+    fs.writeFileSync(cfgFile, JSON.stringify({ historyLimit: -3, logging: "yes", maxOfferMb: 2.5 }));
+    assert.deepStrictEqual(loadConfig(root), { historyLimit: 20000, logging: true, maxOfferMb: 100 }, "invalid values fall back per key");
+    fs.writeFileSync(cfgFile, JSON.stringify({ maxOfferMb: 0 }));
+    assert.deepStrictEqual(loadConfig(root), { historyLimit: 20000, logging: true, maxOfferMb: 100 }, "maxOfferMb 0 is not >= 1 -> default");
     // invalid JSON: the WHOLE file falls back, with a warning
     fs.writeFileSync(cfgFile, "{ not json");
     const warns = [];
-    assert.deepStrictEqual(loadConfig(root, { log: (m) => warns.push(m) }), { historyLimit: 20000, logging: true }, "invalid JSON -> defaults");
+    assert.deepStrictEqual(loadConfig(root, { log: (m) => warns.push(m) }), { historyLimit: 20000, logging: true, maxOfferMb: 100 }, "invalid JSON -> defaults");
     assert(warns.length === 1, "invalid JSON warns (once) so the user can find it");
     // ---- broken materialization never fails the load: the state path
     // exists as a FILE (so the dir write fails) -> defaults apply, no throw
@@ -391,7 +396,7 @@ function testConfig() {
     fs.writeFileSync(stateDir3, "x");
     process.env.MIRROR_CONFIG_FILE = path.join(stateDir3, "mirror.json");
     const warns2 = [];
-    assert.deepStrictEqual(loadConfig(root3, { log: (m) => warns2.push(m) }), { historyLimit: 20000, logging: true }, "unwritable state dir -> defaults, no throw");
+    assert.deepStrictEqual(loadConfig(root3, { log: (m) => warns2.push(m) }), { historyLimit: 20000, logging: true, maxOfferMb: 100 }, "unwritable state dir -> defaults, no throw");
     assert(warns2.length >= 1, "broken materialization logs (visible, not silent)");
     fs.rmSync(root3, { recursive: true, force: true });
   } finally {

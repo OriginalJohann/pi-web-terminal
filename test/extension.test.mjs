@@ -16,6 +16,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import net from "node:net";
+import { pathToFileURL } from "node:url";
 import path from "node:path";
 import os from "node:os";
 import fs from "node:fs";
@@ -42,6 +43,16 @@ const httpJson = (port, method, p, body) =>
     headers: body ? { "content-type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   }).then((r) => r.json().then((j) => ({ status: r.status, json: j })));
+
+async function waitFor(fn, ms, what) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const v = await fn();
+    if (v) return v;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`timeout: ${what}`);
+}
 
 async function main() {
   // ---- boot the real bridge on a random port -------------------------------
@@ -246,6 +257,249 @@ async function main() {
     await new Promise((r) => setTimeout(r, 100));
   }
   assert.strictEqual(sharedNow, true, "/mirror-start flips shared:true on the real bridge");
+
+  // ---- web vii ticket 03: the mirror_offer tool — the agent hands a file to
+  // its mirror. The REAL factory registers the tool at load (every session —
+  // the fake-pi fixture records it, like the commands); the test drives
+  // execute() with the RECORDED context (its cwd IS the session cwd; the
+  // pane env + registration above make it a live, shared pane) and observes
+  // the offer at the REAL bridge seam (offer-list + file GET with the
+  // token the extension never knows).
+  {
+    const offerDir = fs.mkdtempSync(path.join(os.tmpdir(), "exttest-offer-"));
+    const toOffer = path.join(offerDir, "HANDOFF.txt");
+    fs.writeFileSync(toOffer, "handoff bytes from the agent");
+    const offerSub = path.join(offerDir, "adir");
+    fs.mkdirSync(offerSub);
+    const offerFake = createFakePi();
+    await factory(offerFake.pi);
+    // Registration: name + description + prompt snippet present in the
+    // session's tool surface (the snippet is the system-prompt "when to
+    // use it" the ticket pins).
+    const offerTool = offerFake.tools().find((t) => t.name === "mirror_offer");
+    assert(offerTool, "real factory registers the mirror_offer tool (agent side of file offers)");
+    assert(typeof offerTool.description === "string" && offerTool.description.length > 0,
+      "tool carries the LLM-facing description");
+    assert(typeof offerTool.promptSnippet === "string" && offerTool.promptSnippet.length > 0,
+      "tool carries the system-prompt snippet (when to use it)");
+    // parameters: a typebox object schema with a string `path`.
+    const props = offerTool.parameters && offerTool.parameters.properties;
+    assert(props && props.path && props.path.type === "string",
+      "tool parameters are a string schema for `path`");
+    const offerCtx = makeContext({ cwd: offerDir, sessionFile });
+    const offerText = (r) => (r && r.content ? r.content.map((c) => c.text || "").join("") : "");
+    // Local file refusals, with the REAL bridge up (the gate already passed):
+    // each gets its OWN error, and none of them is the gate text.
+    const dirRes = await offerFake.invokeTool("mirror_offer", { path: offerSub }, offerCtx);
+    assert.strictEqual(dirRes.isError, true, "directory offer is an error");
+    assert(/not a regular file/i.test(offerText(dirRes)),
+      "directory refusal is its own error (the agent zips and offers the archive)");
+    assert(!/bridge not running/i.test(offerText(dirRes)), "directory refusal is not the bridge-down refusal");
+    const missingRes = await offerFake.invokeTool("mirror_offer", { path: "nope.txt" }, offerCtx);
+    assert.strictEqual(missingRes.isError, true, "missing path is an error");
+    assert(/not found|no such file/i.test(offerText(missingRes)), "missing path is the not-found error");
+    assert(!/bridge not running/i.test(offerText(missingRes)), "missing-path refusal is not the bridge-down refusal");
+    assert(!/pane not shared/i.test(offerText(missingRes)), "missing-path refusal is not the not-shared refusal");
+    // Relative + @-prefixed paths resolve against the session cwd (some
+    // models prefix tool paths with @): the canonical path the tool sends
+    // is the file's real path.
+    const relRes = await offerFake.invokeTool("mirror_offer", { path: "@./HANDOFF.txt" }, offerCtx);
+    assert(!relRes.isError, "leading @ is stripped and relative paths resolve against the session cwd");
+    // Success: the offer lands on the REAL bridge (offer-list row for THIS
+    // session) and the result carries the download address + a
+    // confirmation line.
+    assert.strictEqual(relRes.details && typeof relRes.details.id === "string", true,
+      "success result details carry the offer id");
+    const dl = await waitFor(async () => {
+      const l = await httpJson(port, "GET", `/offers?token=${token}`);
+      const row = l.json && Array.isArray(l.json.offers) && l.json.offers.find((o) => o.session === id);
+      return row || null;
+    }, 5000, "offer row in the bridge offer-list for this session");
+    assert.strictEqual(dl.id, relRes.details.id, "the bridge row is the offer the tool made");
+    assert.strictEqual(dl.name, "HANDOFF.txt", "row carries the display name");
+    const url = offerText(relRes).match(/https?:\/\/[^\s]+\/offers\/[^\s]+/);
+    assert(url, "result text carries the download address");
+    assert.strictEqual(new URL(url[0]).pathname, `/offers/${relRes.details.id}`, "download address targets the offer id");
+    const bytes = await fetch(`http://127.0.0.1:${port}/offers/${relRes.details.id}?token=${token}`);
+    assert.strictEqual(await bytes.text(), "handoff bytes from the agent",
+      "the download address serves the offered bytes (bridge seam)");
+    assert(/phone|sheet/i.test(offerText(relRes)), "result carries a short confirmation line (where it appears)");
+    // Re-offer: replace (latest bytes win, same id, no duplicate row).
+    fs.writeFileSync(toOffer, "handoff bytes v2 (fresh)");
+    const reRes = await offerFake.invokeTool("mirror_offer", { path: toOffer }, offerCtx);
+    assert(!reRes.isError && reRes.details.id === relRes.details.id,
+      "re-offer replaces (same id — the phone serves the latest bytes, never a stale duplicate row)");
+    const bytes2 = await fetch(`http://127.0.0.1:${port}/offers/${relRes.details.id}?token=${token}`);
+    assert.strictEqual(await bytes2.text(), "handoff bytes v2 (fresh)", "re-offer serves the fresh bytes");
+    const listCount = (await httpJson(port, "GET", `/offers?token=${token}`)).json.offers.length;
+    assert.strictEqual(listCount, 1, "no duplicate row (this session's offers are the replace, not a second row)");
+    // Gating: pane registered but NOT shared -> the "pane not shared"
+    // refusal, distinct from the bridge-down refusal and from the local
+    // errors. (Unshared pane's offers are invisible by construction — the
+    // phone only sees shared streams — so the tool offers no value there.)
+    const unshareRes = await httpJson(port, "PATCH", `/sessions/${encodeURIComponent(id)}`, { shared: false });
+    assert.strictEqual(unshareRes.status, 200, "unshare for the gate test");
+    const unsharedRes = await offerFake.invokeTool("mirror_offer", { path: toOffer }, offerCtx);
+    assert.strictEqual(unsharedRes.isError, true, "offer from a registered-but-not-shared pane is refused");
+    assert(/not shared/i.test(offerText(unsharedRes)), "the refusal says the pane is not shared");
+    assert(!/bridge not running/i.test(offerText(unsharedRes)),
+      "not-shared refusal is distinguishable from bridge-not-running");
+    // The two refusals must be relayable: name the fix (share it, or start
+    // the bridge respectively).
+    assert(/mirror.start/i.test(offerText(unsharedRes)), "not-shared refusal names /mirror-start");
+    // Share again for the rest of the file (shared:true is the pane's
+    // remembered state after this test's /mirror-start).
+    await httpJson(port, "PATCH", `/sessions/${encodeURIComponent(id)}`, { shared: true });
+    // Over-cap: decided LOCALLY (the cap named, sparse file — no 100 MiB
+    // allocation), no bridge round-trip for what the tool can decide itself.
+    // The tool pre-checks the SAME value the bridge enforces (single source
+    // of truth) for the fast, agent-facing error.
+    const capFile = path.join(offerDir, "cap.bin");
+    {
+      const h = fs.openSync(capFile, "w");
+      fs.ftruncateSync(h, 101 * 1024 * 1024); // sparse: apparent size only
+      fs.closeSync(h);
+    }
+    const capRes = await offerFake.invokeTool("mirror_offer", { path: capFile }, offerCtx);
+    assert.strictEqual(capRes.isError, true, "over-cap file is refused");
+    assert(/100\s*MiB/.test(offerText(capRes)), "over-cap error names the cap");
+    assert(!/bridge not running/i.test(offerText(capRes)), "over-cap is a local refusal (no bridge round-trip needed)");
+    fs.rmSync(offerDir, { recursive: true, force: true });
+    console.log("[extension] ok — mirror_offer: local refusals + success + replace on the real bridge seam");
+  }
+
+  // ---- web vii ticket 03: the gate refusals — bridge not running vs pane
+  // not shared. The tool reads the port at index.ts import, so a fresh
+  // process is the only honest way to point it at a dead port: child
+  // imports the REAL factory (fake tmux env, MIRROR_PORT at an unused
+  // port), loads it, and drives mirror_offer. The refusal must be
+  // distinguishable from "pane not shared" (and both from the local
+  // errors). Child prints the result; the parent asserts.
+  {
+    const deadPort = await freePort();
+    const offerDir = fs.mkdtempSync(path.join(os.tmpdir(), "exttest-offer2-"));
+    const someFile = path.join(offerDir, "x.txt");
+    fs.writeFileSync(someFile, "x");
+    const someDir = path.join(offerDir, "adir");
+    fs.mkdirSync(someDir);
+    const childScript = path.join(offerDir, "gate.mjs");
+    fs.writeFileSync(childScript, [
+      `const { default: factory } = await import(${JSON.stringify(path.join(HERE, "..", "index.ts"))});`,
+      `const { createFakePi, makeContext } = await import(${JSON.stringify(path.join(HERE, "fake-pi.mts"))});`,
+      `const fake = createFakePi();`,
+      `await factory(fake.pi);`,
+      `const ctx = makeContext({ cwd: process.cwd() });`,
+      `const r = await fake.invokeTool("mirror_offer", { path: process.env.OFFER_PATH }, ctx);`,
+      `// ticket order: with the bridge DOWN, even a DIRECTORY (a local-file case)`,
+      `// gets the bridge-down refusal — the gate is checked before the file.`,
+      `const r2 = await fake.invokeTool("mirror_offer", { path: process.env.OFFER_DIR2 }, ctx);`,
+      `process.stdout.write(JSON.stringify({ isError: r.isError, text: r.content.map((c) => c.text || "").join(""), dirIsError: r2.isError, dirText: r2.content.map((c) => c.text || "").join("") }));`,
+      `process.exit(0);`,
+    ].join("\n"));
+    const gate = spawnSync(process.execPath, [childScript], {
+      env: {
+        ...process.env,
+        MIRROR_PORT: String(deadPort), // dead: nothing listens there
+        OFFER_PATH: someFile,
+        OFFER_DIR2: someDir,
+      },
+      encoding: "utf8",
+      timeout: 30000,
+    });
+    assert.strictEqual(gate.status, 0, `gate child failed: ${gate.stderr}`);
+    const out = JSON.parse(gate.stdout);
+    assert.strictEqual(out.isError, true, "bridge-down offer is an error");
+    assert(/bridge not running/i.test(out.text), "bridge-down refusal says the bridge is not running");
+    assert(!/not shared/i.test(out.text), "bridge-down refusal is distinguishable from pane-not-shared");
+    // ticket order: the gate (bridge down) is checked BEFORE the file checks —
+    // a directory with a dead bridge is "bridge not running", not "not a
+    // regular file".
+    assert.strictEqual(out.dirIsError, true, "bridge-down directory offer is an error");
+    assert(/bridge not running/i.test(out.dirText), "bridge-down beats the local file checks (ticket order: gate first)");
+    assert(!/not a regular file/i.test(out.dirText), "no local-file text while the bridge is down");
+    fs.rmSync(offerDir, { recursive: true, force: true });
+    console.log("[extension] ok — mirror_offer: bridge-not-running refusal (distinct from pane-not-shared)");
+  }
+
+  // ---- web vii ticket 03: the cap env flow — the user-config maxOfferMb
+  // reaches the bridge CHILD as MIRROR_MAX_OFFER_MB (same pattern as
+  // MIRROR_HISTORY_LIMIT), and the REAL bridge enforces it at offer time
+  // (the bridge is the single source of truth; the tool's local pre-check
+  // uses the same value). Child: throwaway user config with maxOfferMb: 1,
+  // REAL factory (fake tmux env, throwaway state dirs), /mirror-start spawns
+  // the REAL bridge child, then an over-cap file (2 MiB > 1) is POSTed
+  // straight to the bridge from the child's OWN loopback — bypassing the
+  // tool's local pre-check — so the BRIDGE's 413 is what the test observes.
+  // Child prints the result; the parent asserts.
+  {
+    const capCfg = fs.mkdtempSync(path.join(os.tmpdir(), "exttest-cap-cfg-"));
+    const capCfgFile = path.join(capCfg, "mirror.json");
+    fs.writeFileSync(capCfgFile, JSON.stringify({ historyLimit: 20000, logging: true, maxOfferMb: 1 }));
+    const capState = fs.mkdtempSync(path.join(os.tmpdir(), "exttest-cap-state-"));
+    const capWork = fs.mkdtempSync(path.join(os.tmpdir(), "exttest-cap-work-"));
+    const capFile = path.join(capWork, "big.bin");
+    {
+      const h = fs.openSync(capFile, "w");
+      fs.ftruncateSync(h, 2 * 1024 * 1024); // 2 MiB sparse: apparent size only
+      fs.closeSync(h);
+    }
+    const capPort = await freePort();
+    const capChildScript = path.join(capWork, "cap.mjs");
+    fs.writeFileSync(capChildScript, [
+      `const { default: factory } = await import(${JSON.stringify(pathToFileURL(path.join(HERE, "..", "index.ts")).toString())});`,
+      `const { createFakePi, makeContext } = await import(${JSON.stringify(pathToFileURL(path.join(HERE, "fake-pi.mts")).toString())});`,
+      `const fake = createFakePi();`,
+      `await factory(fake.pi);`,
+      `const ctx = makeContext({ cwd: process.env.OFFER_DIR });`,
+      `// The REAL /mirror-start: ensureBridge spawns the REAL bridge child with`,
+      `// the env computed from the throwaway user config (MIRROR_MAX_OFFER_MB).`,
+      `await fake.invoke("mirror-start", "", ctx);`,
+      `const port = Number(process.env.MIRROR_PORT);`,
+      `let up = false;`,
+      `for (let i = 0; i < 50 && !up; i++) {`,
+      `  await new Promise((r) => setTimeout(r, 100));`,
+      `  up = (await fetch(\`http://127.0.0.1:\${port}/healthz\`).catch(() => null))?.ok === true;`,
+      `}`,
+      `if (!up) { process.stdout.write(JSON.stringify({ up: false })); process.exit(0); }`,
+      `// Bypass the tool's local pre-check: POST straight to the bridge from`,
+      `// this loopback — the BRIDGE's own enforcement is what is observed.`,
+      `const r = await fetch(\`http://127.0.0.1:\${port}/offers\`, {`,
+      `  method: "POST",`,
+      `  headers: { "content-type": "application/json" },`,
+      `  body: JSON.stringify({ session: \`pi:\${process.env.TMUX_PANE}\`, path: process.env.OFFER_PATH, name: "big.bin" }),`,
+      `});`,
+      `const body = await r.json().catch(() => ({}));`,
+      `process.stdout.write(JSON.stringify({ up: true, status: r.status, json: body }));`,
+      `process.exit(0);`,
+    ].join("\n"));
+    const cap = spawnSync(process.execPath, [capChildScript], {
+      env: {
+        ...process.env,
+        MIRROR_PORT: String(capPort),
+        MIRROR_STATE_DIR: capState,
+        MIRROR_CONFIG_FILE: capCfgFile,
+        OFFER_DIR: capWork,
+        OFFER_PATH: capFile,
+      },
+      encoding: "utf8",
+      timeout: 60000,
+    });
+    assert.strictEqual(cap.status, 0, `cap child failed: ${cap.stderr}`);
+    const capOut = JSON.parse(cap.stdout);
+    assert.strictEqual(capOut.up, true, "cap bridge came up (real /mirror-start)");
+    assert.strictEqual(capOut.status, 413, "the REAL bridge refuses the over-cap file");
+    assert(/1\s*MiB/.test(JSON.stringify(capOut.json)), "the bridge's 413 names the 1 MiB cap from the user config");
+    // teardown: kill the spawned (detached) bridge child
+    try {
+      const pidFile = path.join(capState, "bridge.pid");
+      if (fs.existsSync(pidFile)) process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGTERM");
+    } catch {}
+    await new Promise((r) => setTimeout(r, 500));
+    fs.rmSync(capCfg, { recursive: true, force: true });
+    fs.rmSync(capState, { recursive: true, force: true });
+    fs.rmSync(capWork, { recursive: true, force: true });
+    console.log("[extension] ok — maxOfferMb env flow: config value reaches the bridge child and the real bridge enforces it");
+  }
 
   // ---- clobber regression: the LIVE manifest survives this test -----------
   // Both session_starts above fired the real writeManifest. With the state

@@ -1,4 +1,5 @@
 {
   "historyLimit": 20000,
-  "logging": true
+  "logging": true,
+  "maxOfferMb": 100
 }

@@ -205,6 +205,10 @@ async function ensureBridge(cwd: string): Promise<boolean> {
         // anything else in server.mjs, reads MIRROR_LOGGING at load time).
         MIRROR_HISTORY_LIMIT: String(MIRROR_CFG.historyLimit),
         MIRROR_LOGGING: MIRROR_CFG.logging ? "1" : "0",
+        // the offer size cap (Web VII): the bridge enforces it at offer time
+        // (single source of truth); the tool pre-checks the SAME value for
+        // the fast, agent-facing error. Same env pattern as historyLimit.
+        MIRROR_MAX_OFFER_MB: String(MIRROR_CFG.maxOfferMb),
         // runtime state (log/pid/manifest) lives in the user-state dir's
         // runtime/ (~/.pi/mirror/runtime/) — the bridge writes its log AND
         // reads the command manifest from the SAME place the extension does
@@ -327,6 +331,19 @@ async function registerWithBridge(sessionFile: string | undefined, cwd: string, 
 // -- /mirror-* commands ---------------------------------------------------
 // Each action is its own flat command (/mirror-status, /mirror-start, ...) —
 // the old single /mirror <sub> parser is gone.
+
+function lanHost(): string {
+  // Best-effort LAN address from interfaces (first non-internal IPv4);
+  // loopback when there is none — the URL is relayed to the phone, which
+  // reaches the bridge over the LAN, not 127.0.0.1.
+  try {
+    const ifaces = os.networkInterfaces();
+    for (const list of Object.values(ifaces))
+      for (const i of list || [])
+        if (i.family === "IPv4" && !i.internal) return i.address;
+  } catch {}
+  return "127.0.0.1";
+}
 
 function lanUrl(): string {
   // best-effort LAN address from interfaces (first non-internal IPv4)
@@ -856,6 +873,105 @@ export default function (pi: ExtensionAPI) {
       } else {
         ui.notify("mirror password unchanged", "info");
       }
+    },
+  });
+
+  // ---- mirror_offer tool (Web VII, ticket 03): the agent hands a file to
+  // its mirror. A TOOL the LLM calls (NOT a slash command — the spec adds no
+  // pane-side surface), registered at factory load so it is present in every
+  // pi session (the gating is availability at call time, not registration).
+  // Refusals are distinct and relayable, in the ticket's order — the gate
+  // first (what the user must fix to reach the phone at all), then the
+  // local file checks (no bridge round-trip for what the tool decides
+  // itself), each naming the fix:
+  //   (1) bridge not running -> start it (/mirror-start auto-starts it)
+  //   (2) pane not shared -> /mirror-start (an unshared pane's offers are
+  //       invisible by construction — the phone only sees shared streams)
+  //   (3) not a regular file (directory) (4) unreadable
+  //   (5) over the offer size cap (the cap named).
+  // The tool result is the pane transcript: the agent confirms in the pane
+  // exactly what it put where (the download address).
+  pi.registerTool({
+    name: "mirror_offer",
+    label: "Mirror offer",
+    description:
+      "Offer a local file to the user's phone mirror: it becomes downloadable from the file sheet on their phone for this session. The path may be relative to the session working directory (a leading @ is stripped). Re-offering the same path replaces the offer (the phone serves the latest bytes, never a stale duplicate row). Directories are refused (zip the directory and offer the archive). Files above the offer size cap are refused with the cap named.",
+    promptSnippet:
+      "Offer a local file to the phone mirror so the user can download it (mirror_offer). Use it when the user asks for a file on their phone/mirror (\u201chand me <file>\u201d, \u201cgive me that patch file\u201d).",
+    // Hand-rolled plain JSON schema (no typebox import): the extension must
+    // stay loadable from a bare copy of its own files (the migration test
+    // proves it) — a typebox output is exactly this shape, pi's docs and
+    // examples just build the same literal with its Type.Object/Type.String.
+    parameters: {
+      type: "object",
+      required: ["path"],
+      properties: {
+        path: {
+          type: "string",
+          description: "Path of the file to offer (absolute, or relative to the session working directory).",
+        },
+      },
+      additionalProperties: false,
+    },
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const fail = (text: string) => ({
+        isError: true,
+        content: [{ type: "text" as const, text }],
+        details: { error: text },
+      });
+      // A leading @ is stripped (some models prefix tool paths), then the
+      // path resolves against the session cwd and is canonicalized (the
+      // offer tracks the live path; the bridge re-stats at serve time).
+      const raw = String(params.path ?? "").trim().replace(/^@/, "");
+      if (!raw) return fail("mirror_offer: no path given — pass the file to offer");
+      const abs = path.resolve(ctx.cwd, raw);
+      let canon = abs;
+      try { canon = fs.realpathSync(abs); }
+      catch {
+        // Missing leaf: canonicalize the nearest existing ancestor so the
+        // error names a canonical path (and a later offer of the same path
+        // tracks the same one).
+        try { canon = path.join(fs.realpathSync(path.dirname(abs)), path.basename(abs)); }
+        catch {}
+      }
+      // (1) gate first: bridge down vs pane not shared — distinguishable,
+      // each names the fix. (An unshared pane's offers are invisible by
+      // construction — the phone only sees shared streams — so offering
+      // adds no value there.)
+      const health = await bridgeRequest("GET", "/healthz").catch(() => null);
+      if (!health?.ok)
+        return fail("mirror_offer: bridge not running — start it first (/mirror-start auto-starts it); the file was NOT offered");
+      const reg = regId();
+      if (!reg || !inTmux())
+        return fail("mirror_offer: pane not shared — this pi is not inside a tmux pane, so the mirror has no pane to offer for (use /mirror-tmux or /mirror-phone to get one)");
+      const sess = await bridgeRequest("GET", `/sessions/${encodeURIComponent(reg)}`).catch(() => null);
+      if (sess?.status === 204 || !sess?.ok)
+        return fail("mirror_offer: pane not shared — this pane is not (any more) registered with the bridge; share it first (/mirror-start), then offer again; the file was NOT offered");
+      if (!sess.json?.shared)
+        return fail("mirror_offer: pane not shared — this pane is registered with the bridge but not shared, and the phone only sees shared streams, so the offer would be invisible; share it first (/mirror-start), then offer again; the file was NOT offered");
+      // (3)(4)(5) local file checks — no bridge round-trip for what the tool
+      // decides itself (the gate is already past: the bridge is up and the
+      // pane is shared, so only the file itself can stop this).
+      let st: fs.Stats;
+      try { st = fs.statSync(canon); }
+      catch { return fail(`mirror_offer: file not found — ${canon}`); }
+      if (!st.isFile())
+        return fail(`mirror_offer: ${canon} is not a regular file — directories cannot be offered; zip the directory first and offer the archive`);
+      try { fs.accessSync(canon, fs.constants.R_OK); }
+      catch { return fail(`mirror_offer: ${canon} is not readable — the bridge could not serve it`); }
+      if (st.size > MIRROR_CFG.maxOfferMb * 1024 * 1024)
+        return fail(`mirror_offer: ${canon} is ${(st.size / 1024 / 1024).toFixed(1)} MiB, over the ${MIRROR_CFG.maxOfferMb} MiB offer size cap — split or compress it, or raise maxOfferMb in mirror.json`);
+      // 3) offer: loopback POST like every other bridge traffic the
+      // extension makes (no token — same gate as session registration). The
+      // bridge re-checks the cap (single source of truth); its error text is
+      // relayed as-is when it decides.
+      const r = await bridgeRequest("POST", "/offers", { session: reg, path: canon, name: path.basename(canon) }).catch((e: unknown) => ({ ok: false, status: 0, json: { error: String((e as Error)?.message ?? e) } }));
+      if (!r.ok) return fail(`mirror_offer: ${r.json?.error || `bridge refused the offer (HTTP ${r.status})`}`);
+      const url = `${bridgeBase().replace("127.0.0.1", lanHost())}/offers/${r.json.id}`;
+      return {
+        content: [{ type: "text" as const, text: `offered ${path.basename(canon)} (${st.size} bytes) to the phone mirror — download: ${url} — the phone shows it in the file sheet for this session; re-offering the same path replaces it (latest bytes win)` }],
+        details: { url, id: r.json.id, path: canon, name: path.basename(canon), size: st.size },
+      };
     },
   });
 

@@ -93,4 +93,16 @@ domain)
 **Offer size cap**:
 The maximum size at which the bridge will accept a **file offer** —
 `maxOfferMb` in the user config, default 100 MiB, enforced at offer time.
+The tool pre-checks the same value for the fast, agent-facing error.
 _Avoid_: upload limit, download limit
+
+**mirror_offer** (the offer tool):
+The agent-side of the **file offer**: the tool the LLM calls (not a
+slash command) to hand a file to its mirror. Registered at extension
+load, present in every pi session, with a system-prompt snippet that
+says when to use it (the user asks for a file on the phone/mirror).
+Refusals, in order: **bridge not running**, pane **not shared**, not a
+regular file, unreadable, over the **offer size cap** — each relayable,
+each naming the fix.
+_Avoid_: offer command (it is not a command), upload (phone→agent is a
+non-goal), share (pane visibility, not file transfer)

@@ -173,6 +173,30 @@ interface RegisteredCommandRec {
   handler: (args: string, ctx: ExtensionCommandContext) => Promise<void>;
 }
 
+/**
+ * A tool the factory registered via `pi.registerTool`, recorded as the real
+ * ExtensionAPI receives it (ToolDefinition). `execute` is invoked by the
+ * test with a RECORDED context (makeContext) in place of pi's real
+ * ExtensionToolContext — the recorded context's `cwd` is the session cwd
+ * the extension resolves against, and the tool never needs the
+ * `tools`/`executeTool` surface (no nested calls in this product).
+ */
+export interface RegisteredToolRec {
+  name: string;
+  label?: string;
+  description?: string;
+  /** The system-prompt snippet ("when to use it"); absent = not opted in. */
+  promptSnippet?: string;
+  parameters: unknown;
+  execute(
+    toolCallId: string,
+    params: Record<string, unknown>,
+    signal: AbortSignal | undefined,
+    onUpdate: unknown,
+    ctx: ExtensionCommandContext,
+  ): Promise<unknown>;
+}
+
 export interface FakePi {
   /** Pass this to the real extension factory: `factory(fake.pi)`. */
   pi: { getCommands?: () => SlashCommandInfo[] } & Record<string, unknown>;
@@ -186,6 +210,14 @@ export interface FakePi {
   invoke(name: string, args: string, ctx: ExtensionCommandContext): Promise<void>;
   /** Names of the commands the factory registered (manifest source). */
   commandNames(): string[];
+  /** The tools the factory registered (ToolDefinition records). */
+  tools(): RegisteredToolRec[];
+  /** Invoke a tool the factory registered, by name (drives execute). */
+  invokeTool(
+    name: string,
+    params: Record<string, unknown>,
+    ctx: ExtensionCommandContext,
+  ): Promise<unknown>;
 }
 
 /**
@@ -203,6 +235,7 @@ export interface FakePi {
 export function createFakePi(opts: { commands?: SlashCommandInfo[] } = {}): FakePi {
   const handlers: Partial<Record<"session_start" | "session_shutdown", (event: unknown, ctx: ExtensionContext) => unknown>> = {};
   const commands: RegisteredCommandRec[] = [];
+  const tools: RegisteredToolRec[] = [];
 
   const pi: { getCommands?: () => SlashCommandInfo[] } & Record<string, unknown> = {
     on: (event: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) => {
@@ -213,6 +246,11 @@ export function createFakePi(opts: { commands?: SlashCommandInfo[] } = {}): Fake
     },
     registerCommand: (name: string, options: { description?: string; handler: (args: string, ctx: ExtensionCommandContext) => Promise<void> }) => {
       commands.push({ name, description: options.description, handler: options.handler });
+    },
+    // ToolDefinition is structural: record the surface the tests assert on
+    // (name/label/description/promptSnippet/parameters) and drive execute.
+    registerTool: (tool: RegisteredToolRec) => {
+      tools.push(tool);
     },
   };
   if (opts.commands) pi.getCommands = () => opts.commands!;
@@ -230,5 +268,13 @@ export function createFakePi(opts: { commands?: SlashCommandInfo[] } = {}): Fake
       await cmd.handler(args, ctx);
     },
     commandNames: () => commands.map((c) => c.name),
+    tools: () => tools,
+    async invokeTool(name, params, ctx) {
+      const tool = tools.find((t) => t.name === name);
+      if (!tool) throw new Error(`tool not registered: ${name} (have: ${tools.map((t) => t.name).join(", ") || "none"})`);
+      // The real pi passes an ExtensionToolContext; the recorded context is
+      // the same ExtensionContext surface (plus cwd) the tool reads.
+      return tool.execute(`call-${name}`, params, undefined, undefined, ctx as ExtensionCommandContext);
+    },
   };
 }
