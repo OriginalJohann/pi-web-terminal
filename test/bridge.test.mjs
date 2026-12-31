@@ -20,6 +20,7 @@ import { normalizeScreen, diffScreen } from "../bridge/screen.mjs";
 import { parseTemplate, mergeCommands, buildCommandList } from "../bridge/commands.mjs";
 import { matchCommands, buildCompletion } from "../bridge/web/commands.js";
 import { classifyFrame } from "../bridge/web/frames.js";
+import { offersFor, applyOffer, dropOffer, offerLight } from "../bridge/web/offers.js";
 import { checkToken, authResetForTest } from "../bridge/auth.mjs";
 import { sendHistoryFrame } from "../bridge/registry.mjs";
 import { loadConfig, DEFAULT_CONFIG } from "../bridge/config.mjs";
@@ -321,6 +322,63 @@ function testFrames() {
   assert.strictEqual(preTicket('{"type":"size","cols":80,"rows":24}'), "control", "pre-ticket whitelist unchanged for size");
 }
 testFrames();
+
+// Pure client offer-list logic (bridge/web/offers.js, same convention as
+// frames.js/commands.js — Web VII ticket 04): the phone-side offer state as
+// pure functions of the FULL offer list (the GET /offers connect-time seed
+// or the {type:"files"} frame payload; row shape { id, name, size,
+// offeredAt, session } — the client never sees paths): filter-to-session,
+// replace-on-re-offer, gone-drop + light re-evaluation (lit ⇔ the
+// filtered list is non-empty). No DOM, no fetch, no clock — the UI ticket
+// (05) hangs on behavior, not logic.
+function testOffers() {
+  const a1 = { id: "a1", name: "A.html", size: 10, offeredAt: "t1", session: "sA" };
+  const a2 = { id: "a2", name: "A2.html", size: 30, offeredAt: "t3", session: "sA" };
+  const b1 = { id: "b1", name: "B.txt", size: 20, offeredAt: "t2", session: "sB" };
+  assert.deepStrictEqual(offersFor([a1, b1, a2], "sA"), [a1, a2],
+    "filter-to-session returns exactly that session's offers, list order");
+  assert.deepStrictEqual(offersFor([a1, b1, a2], "sC"), [],
+    "a session with none is empty, unaffected by other sessions' offers");
+  assert.deepStrictEqual(offersFor(null, "sA"), [], "absent list is empty, never throws");
+  assert.deepStrictEqual(offersFor([], "sA"), [], "empty list is empty");
+  // (b) replace: offering the same (session, path) again is the SAME row
+  // (same id) with fresh size/offered-at — the domain object is "this
+  // file, current", not a download event, so never two rows.
+  const re = { id: "a1", name: "A.html", size: 99, offeredAt: "t9", session: "sA" };
+  const after = applyOffer([a1, b1, a2], re);
+  assert.strictEqual(after.filter((o) => o.id === "a1").length, 1,
+    "re-offer keeps exactly one row (same id), never two");
+  assert.strictEqual(after.find((o) => o.id === "a1").size, 99,
+    "re-offer carries the fresh size");
+  assert.strictEqual(after.find((o) => o.id === "a1").offeredAt, "t9",
+    "re-offer carries the fresh offered-at");
+  assert.strictEqual(after.length, 3, "re-offer does not grow the list");
+  assert.strictEqual(after[0], re, "re-offer keeps the row in place (list order stable)");
+  assert.strictEqual(after[1], b1, "other rows stay put");
+  const c1 = { id: "c1", name: "C.md", size: 5, offeredAt: "t5", session: "sB" };
+  const added = applyOffer([a1, b1, a2], c1);
+  assert.strictEqual(added.length, 4, "a new id appends");
+  assert.strictEqual(added[3], c1, "new row at the end, existing rows untouched");
+  // (c) gone: a download 404 (file deleted/renamed on the machine) drops the
+  // row and the light re-evaluates — lit ⇔ the filtered list is non-empty,
+  // a pure function of (list, session): no fetch, no DOM, no clock, nothing
+  // consumed. The button's grey+inert state is ticket 05's rendering of
+  // exactly this.
+  assert.strictEqual(offerLight([a1, b1], "sA"), true, "non-empty filtered list lights up");
+  assert.strictEqual(offerLight([b1], "sA"), false, "other sessions' offers do not light this session");
+  assert.strictEqual(offerLight(null, "sA"), false, "absent list is the light out");
+  assert.strictEqual(offerLight([], "sA"), false, "empty list is the light out");
+  const two = dropOffer([a1, a2, b1], "a1");
+  assert.deepStrictEqual(two, [a2, b1], "gone-drop keeps the rest, list order");
+  assert.strictEqual(offerLight(two, "sA"), true,
+    "drop one of many: the rest stays, the light stays lit");
+  const one = dropOffer(two, "a2");
+  assert.strictEqual(offerLight(one, "sA"), false,
+    "drop the last row: the light goes out (the grey+inert button)");
+  assert.deepStrictEqual(dropOffer(one, "nope"), one, "dropping an absent id is a no-op");
+  assert.deepStrictEqual(dropOffer(null, "x"), [], "absent list drops to empty");
+}
+testOffers();
 
 // Extension config (mirror.json in the USER-STATE dir, next to the shared
 // secret — ticket 13): a reinstall can never wipe it. The authoritative file
