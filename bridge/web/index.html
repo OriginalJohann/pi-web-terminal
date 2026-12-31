@@ -137,6 +137,26 @@
   .dot.down { background: var(--danger); }
   /* per-session dots in the sheet: dim = shared but not the open stream */
   .dot.none { background: var(--border-strong); }
+  /* Mail button (Web VII ticket 05): the agent's offer hand-off. State is
+     DERIVED, never stored — lit ⇔ the open stream's session has ≥1 offer
+     (offerList, below). off = grey + pointer-inert (unclickable, no sheet
+     reachable: "no files" is expressed once, by the symbol); lit = accent
+     + tappable (opens the file sheet). The glyph is ✉ (U+2709 ENVELOPE) —
+     in the bundled Nerd Font's base coverage, same convention as ⟳ ✎ ✱ ✕. */
+  #files-btn { cursor: pointer; }
+  #files-btn.off { color: var(--text-dim); cursor: default; pointer-events: none; }
+  #files-btn.lit { color: var(--accent); }
+  /* File sheet: the session sheet's component pattern (bottom sheet, ✕
+     close, backdrop close) listing the open stream's offers. It can only
+     open non-empty (no placeholder row, no empty state). */
+  #files-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; }
+  #files-list li { display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+                  border-bottom: 1px solid var(--border); cursor: pointer; }
+  #files-list li:last-child { border-bottom: 0; }
+  #files-list .f-name { font-size: 14px; font-weight: 600; overflow: hidden;
+                        text-overflow: ellipsis; white-space: nowrap; }
+  #files-list .f-meta { margin-left: auto; color: var(--text-dim); font-size: 12px;
+                        white-space: nowrap; flex: 0 0 auto; }
 </style>
 </head>
 <body>
@@ -153,6 +173,9 @@
   <header>
     <span class="title">pi mirror</span>
     <button id="refresh" title="shared sessions">⟳</button>
+    <!-- File offers (Web VII ticket 05): lit ⇔ the open stream's session has
+         ≥1 offer. off = grey + pointer-inert (unclickable, no sheet). -->
+    <button id="files-btn" class="off" title="offered files">✉</button>
     <div class="spacer"></div>
     <span class="dot down" id="dot"></span>
     <span id="status"></span>
@@ -187,6 +210,18 @@
       <button id="sheet-x" title="close">✕</button>
     </div>
     <ul id="sheet-list"></ul>
+  </div>
+  <!-- File sheet (Web VII ticket 05): the session sheet's component pattern
+       (bottom sheet, ✕ close, backdrop close). Rows = the open stream's
+       offers only — name, size, offered-at. Row tap downloads. Can only
+       open non-empty. -->
+  <div id="files-backdrop" class="hidden"></div>
+  <div id="files-sheet" class="hidden">
+    <div class="sheet-head">
+      <span>offered files</span>
+      <button id="files-x" title="close">✕</button>
+    </div>
+    <ul id="files-list"></ul>
   </div>
 </div>
 
@@ -358,6 +393,7 @@ function openStream(id) {
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   if (ws) { ws.onclose = null; ws.onerror = null; try { ws.close(); } catch {} ws = null; }
   currentSession = id;
+  renderOffers(); // re-filter the already-received list to the new stream — no fetch
   term.reset();
   const proto = location.protocol === "https:" ? "wss" : "ws";
   ws = new WebSocket(`${proto}://${location.host}/stream?token=${encodeURIComponent(TOKEN)}&session=${encodeURIComponent(id)}`);
@@ -369,6 +405,10 @@ function openStream(id) {
       if (m.type === "size") { term.resize(m.cols, m.rows); fitFontTo(m.cols); return; }
       if (m.type === "closed") { setStatus(m.reason || "closed", true); term.write(`\r\n\x1b[31m${m.reason || "closed"}\x1b[0m`); return; }
       if (m.type === "sessions") { sheetSessions = m.sessions; renderSessions(m.sessions); return; }
+      // {"type":"files"} = the FULL offer list (all sessions), fanned out to
+      // every client — the live source (no client fetch): assign + re-derive
+      // the light/rows (the client filters to its open stream in render).
+      if (m.type === "files") { offerList = Array.isArray(m.offers) ? m.offers : []; renderOffers(); return; }
     }
     // ANSI diff frame — includes a `{`-leading frame typed verbatim (the frame
     // KIND is the discriminator, never the content) and any unknown control
@@ -480,6 +520,8 @@ async function closeSession(id) {
   try {
     await fetch(`/sessions/${encodeURIComponent(id)}/close?token=${encodeURIComponent(TOKEN)}`, { method: "POST" });
     if (currentSession === id && ws) { try { ws.close(); } catch {} ws = null; currentSession = null; term.reset(); }
+    closeFilesSheet(); // the open stream's sheet has no stream left to list
+    renderOffers(); // light re-evaluates (no offers for the closed stream)
     refreshSessions();
   } catch {}
 }
@@ -516,6 +558,7 @@ $("send").addEventListener("click", sendComposer);
 // commands.js (pure, unit-tested in test/bridge.test.mjs).
 import { matchCommands, buildCompletion } from "./commands.js";
 import { classifyFrame } from "./frames.js";
+import { offersFor, dropOffer, offerLight } from "./offers.js";
 let cmds = [];      // [{name, description, argumentHint}] — cached from /api/commands
 let cmdSel = 0;     // highlighted row in the dropdown
 async function loadCommands() {
@@ -634,6 +677,107 @@ composer.addEventListener("input", () => {
   renderCmds();
 });
 
+// --- File offers (Web VII ticket 05): the agent hands files to the phone --
+// State is derived, never stored: `offerList` = the FULL offer list (all
+// sessions, public row shape { id, name, size, offeredAt, session } — exactly
+// the GET /offers payload and the {"type":"files"} frame payload; the client
+// never sees a path). Two sources: the connect-time SEED (refreshOffers,
+// fetched once like the session/command lists) and the LIVE {"type":"files"}
+// frame (handled in ws.onmessage — the light-up happens live, no client
+// fetch). The mail light AND the sheet rows are the same data:
+// offerLight(offerList, currentSession) drives the button,
+// offersFor(offerList, currentSession) drives the rows.
+let offerList = []; // [] until the seed lands; never a null path
+function fmtSize(n) {
+  n = Number(n) || 0;
+  if (n < 1024) return n + " B";
+  const units = ["KiB", "MiB", "GiB"]; let u = -1; let v = n;
+  while (v >= 1024 && u < units.length - 1) { v /= 1024; u++; }
+  return (v >= 100 ? Math.round(v) : v.toFixed(1)) + " " + units[u];
+}
+function fmtWhen(iso) {
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? "" : d.toLocaleString();
+}
+// Render the derived state: the mail light (button) + the file sheet rows if
+// it is open. Called on every source change (seed, live frame, drop, and
+// session switch — a re-filter, no fetch).
+function renderOffers() {
+  const lit = offerLight(offerList, currentSession);
+  const btn = $("files-btn");
+  btn.className = lit ? "lit" : "off"; // off = grey + pointer-inert (CSS)
+  btn.title = lit ? "offered files" : "no files offered";
+  const open = !$("files-sheet").classList.contains("hidden");
+  if (open) renderFilesList();
+}
+function renderFilesList() {
+  const rows = offersFor(offerList, currentSession); // open stream ONLY
+  const list = $("files-list");
+  list.innerHTML = "";
+  for (const o of rows) {
+    const li = document.createElement("li");
+    li.dataset.id = o.id;
+    const nm = document.createElement("span");
+    nm.className = "f-name"; nm.textContent = o.name;
+    const meta = document.createElement("span");
+    meta.className = "f-meta";
+    meta.textContent = `${fmtSize(o.size)} · ${fmtWhen(o.offeredAt)}`;
+    li.appendChild(nm); li.appendChild(meta);
+    li.addEventListener("click", () => downloadOffer(o.id, o.name));
+    list.appendChild(li);
+  }
+}
+function openFilesSheet() {
+  // The sheet can only open non-empty (the lit button implies ≥1 offer):
+  // re-derive from the list — if the stream's offers are gone in the
+  // meantime, the click lands on nothing (the empty state does not exist).
+  if (!offerLight(offerList, currentSession)) return;
+  renderFilesList();
+  $("files-backdrop").classList.remove("hidden");
+  $("files-sheet").classList.remove("hidden");
+}
+function closeFilesSheet() {
+  $("files-backdrop").classList.add("hidden");
+  $("files-sheet").classList.add("hidden");
+}
+// Row tap → download: fetch the offered bytes with the page's token, save
+// via an object-URL. A 404 (the file was deleted/renamed on the machine
+// after the offer) drops the row and re-evaluates the light (gone-drop);
+// there is no retry affordance.
+async function downloadOffer(id, name) {
+  let r;
+  try {
+    r = await fetch(`/offers/${encodeURIComponent(id)}?token=${encodeURIComponent(TOKEN)}`);
+  } catch { return; }
+  if (r.status === 404 || r.status === 410) {
+    offerList = dropOffer(offerList, id);
+    renderOffers(); // row drops, light re-evaluates (may go grey+inert)
+    return;
+  }
+  if (!r.ok) return;
+  const blob = await r.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = name || "download";
+  document.body.appendChild(a); a.click(); a.remove();
+  URL.revokeObjectURL(url);
+}
+// Connect-time seed (the only fetch): GET /offers, once, like the session
+// list. Live updates after this ride the {"type":"files"} frame — the light
+// and list never re-fetch on session switch (that is a re-filter).
+async function refreshOffers() {
+  let r;
+  try { r = await fetch(`/offers?token=${encodeURIComponent(TOKEN)}`); } catch { return; }
+  if (r.status === 401) return showLogin();
+  if (!r.ok) return;
+  const data = await r.json();
+  offerList = Array.isArray(data.offers) ? data.offers : [];
+  renderOffers();
+}
+$("files-btn").addEventListener("click", openFilesSheet);
+$("files-x").addEventListener("click", closeFilesSheet);
+$("files-backdrop").addEventListener("click", closeFilesSheet);
+
 let TOKEN = localStorage.getItem("mirror-token");
 function showLogin() {
   localStorage.removeItem("mirror-token"); TOKEN = null;
@@ -649,6 +793,7 @@ async function doLogin() {
     hideLogin();
     refreshSessions();
     loadCommands(); // slash list for the composer autocomplete (once, cached)
+    refreshOffers(); // offer-list seed (once; live updates ride the files frame)
   } else { $("login-err").textContent = "wrong password"; }
 }
 $("login-btn").addEventListener("click", doLogin);
@@ -662,6 +807,7 @@ $("password").addEventListener("keydown", (e) => { if (e.key === "Enter") doLogi
   hideLogin();
   refreshSessions();
   loadCommands(); // slash list for the composer autocomplete (once, cached)
+  refreshOffers(); // offer-list seed (once; live updates ride the files frame)
 })();
 </script>
 </body>

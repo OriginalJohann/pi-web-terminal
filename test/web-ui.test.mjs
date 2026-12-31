@@ -668,6 +668,167 @@ async function testBrowser({ pw, port, token, tokenFile, id, bin, pane, paneFile
         "send clears the composer");
     }
 
+    // ---- Web VII ticket 05: file offers — the phone-side mail button +
+    // file sheet. The page's offer state is seeded from GET /offers at
+    // connect time (ONE fetch, like the session/command lists), then updated
+    // only by the pushed {"type":"files"} frame (no client fetch). The mail
+    // light and the sheet rows are the SAME data, filtered to the open
+    // stream (currentSession). The agent-side is POST /offers (loopback,
+    // extension-only) — the exact source the page consumes. No new pure
+    // helper is built; the light/rows are ticket 04's offerLight/offersFor
+    // over the page's list.
+    {
+      const offerA = path.join(os.tmpdir(), `webui-offer-a-${process.pid}.bin`);
+      const bytesA = Buffer.from("OFFER-A-bytes-0123456789\nsecond-line\n");
+      fs.writeFileSync(offerA, bytesA);
+      const nameA = path.basename(offerA);
+      const offerB = path.join(os.tmpdir(), `webui-offer-b-${process.pid}.bin`);
+      const saved = path.join(os.tmpdir(), `webui-dl-${process.pid}.bin`);
+      // A second shared session (a distinct id; the page has not opened it):
+      // the "other stream" the offer list must filter against.
+      const id2 = `${id}-alt`;
+      const reg2 = await httpJson(port, "POST", "/sessions", {
+        id: id2, tmuxTarget: pane, name: "web-test-alt", cwd: "/tmp",
+        tmuxSocket: path.join(os.tmpdir(), "nonexistent-socket"), shared: true,
+      });
+      assert.strictEqual(reg2.status, 200, "t5: second shared session registers");
+
+      // Count the page's /offers GETs from HERE (login's seed already fired
+      // at page load). Live updates must come ONLY from the files frame —
+      // the count must never grow after an offer is made.
+      let offersFetches = 0;
+      const reqCount = (req) => { if (req.url().includes("/offers?")) offersFetches++; };
+      page.on("request", reqCount);
+
+      const btnLit = () => page.evaluate(() => {
+        const b = document.getElementById("files-btn");
+        const r = b.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return { cls: b.className, pe: getComputedStyle(b).pointerEvents, hit: hit === b, title: b.title };
+      });
+      const sheetRows = () => page.evaluate(() =>
+        Array.from(document.querySelectorAll("#files-list li")).map((li) => ({
+          id: li.dataset.id,
+          name: li.querySelector(".f-name").textContent,
+          meta: li.querySelector(".f-meta").textContent,
+        })));
+
+      // (a) grey + inert baseline: no offers yet — the button is off,
+      // pointer-inert (unclickable: the hit-test misses the button), and a
+      // tap opens no sheet (the empty state does not exist).
+      {
+        await page.waitForFunction(() =>
+          document.getElementById("files-btn") !== null &&
+          document.getElementById("files-btn").className.indexOf("off") !== -1);
+        const off = await btnLit();
+        assert(off.cls.indexOf("off") !== -1, "t5 (a): no-offer state is the off (grey) class");
+        assert.strictEqual(off.pe, "none", "t5 (a): off state is pointer-inert");
+        assert.strictEqual(off.hit, false, "t5 (a): off button is unclickable (hit-test misses it)");
+        // A real click at the button's position lands on nothing (pointer-
+        // inert): the sheet stays shut. (A synthetic .click() is ignored too,
+        // because openFilesSheet re-derives and finds no offer.)
+        await page.evaluate(() => document.getElementById("files-btn").dispatchEvent(new MouseEvent("click", { bubbles: true })));
+        assert.strictEqual(await page.locator("#files-sheet").isVisible(), false, "t5 (a): off state opens no sheet");
+      }
+
+      // (b) live light-up: POST /offers (the agent's side) — the page's open
+      // stream gets the pushed files frame; the light turns ON live, with NO
+      // extra GET /offers (frame-driven, not a fetch).
+      const fetchesBefore = offersFetches;
+      const postA = await httpJson(port, "POST", "/offers", { session: id, path: offerA });
+      assert.strictEqual(postA.status, 200, "t5 (b): agent offers a file to the open session");
+      const idA = postA.json.id;
+      await page.waitForFunction(() =>
+        document.getElementById("files-btn").className.indexOf("lit") !== -1, { timeout: 5000 });
+      const litState = await btnLit();
+      assert(litState.cls.indexOf("lit") !== -1, "t5 (b): light is ON after the offer");
+      assert.strictEqual(litState.pe, "auto", "t5 (b): lit state is tappable");
+      assert.strictEqual(litState.hit, true, "t5 (b): lit button is tappable (hit-test hits it)");
+      assert.strictEqual(offersFetches, fetchesBefore, "t5 (b): live light-up came from the frame, not a fetch");
+
+      // (c) the sheet lists ONLY the open stream's offers: one row, with the
+      // offer's name, a size, and an offered-at.
+      await page.click("#files-btn"); // lit + tappable → opens the sheet
+      await page.waitForSelector("#files-list li[data-id]");
+      const rows1 = await sheetRows();
+      assert.strictEqual(rows1.length, 1, "t5 (c): sheet has exactly the open stream's one offer");
+      assert.strictEqual(rows1[0].id, idA, "t5 (c): row id is the offer id");
+      assert.strictEqual(rows1[0].name, nameA, "t5 (c): row shows the offer's name");
+      assert(rows1[0].meta.length > 0, "t5 (c): row shows a size + offered-at");
+      assert.strictEqual(await page.locator("#files-sheet").isVisible(), true, "t5 (c): sheet is open");
+
+      // (d) row tap → download, byte-identical (the bytes the bridge serves
+      // for the offer id — the same file the agent offered).
+      {
+        const [dl] = await Promise.all([
+          page.waitForEvent("download"),
+          page.click(`#files-list li[data-id='${idA}']`),
+        ]);
+        await dl.saveAs(saved);
+        const got = fs.readFileSync(saved);
+        assert.strictEqual(dl.suggestedFilename(), nameA, "t5 (d): download is named after the offer");
+        assert(got.equals(bytesA), "t5 (d): downloaded bytes are byte-identical to the offered file");
+      }
+
+      // (e) other session's offer: the frame carries the FULL list, but the
+      // open stream's light/rows stay filtered — the other offer does NOT
+      // appear, and the open stream's single row is unchanged.
+      fs.writeFileSync(offerB, Buffer.from("OFFER-B-bytes\n"));
+      const postB = await httpJson(port, "POST", "/offers", { session: id2, path: offerB });
+      assert.strictEqual(postB.status, 200, "t5 (e): agent offers a file to the OTHER session");
+      const idB = postB.json.id;
+      await page.waitForFunction(() =>
+        document.getElementById("files-btn").className.indexOf("lit") !== -1, { timeout: 5000 });
+      const rows2 = await sheetRows();
+      assert.strictEqual(rows2.length, 1, "t5 (e): the other session's offer is filtered out of the open stream's sheet");
+      assert.strictEqual(rows2[0].id, idA, "t5 (e): the open stream's row is unchanged");
+
+      // (f) tap a file that is GONE: the download 404s (the bridge re-stats
+      // the live path), the row drops, and the light re-evaluates to off.
+      fs.unlinkSync(offerA); // the live path disappears (the offer tracks it)
+      await page.click(`#files-list li[data-id='${idA}']`);
+      await page.waitForFunction(() =>
+        document.querySelectorAll("#files-list li").length === 0, { timeout: 5000 });
+      assert.strictEqual(await page.locator("#files-sheet").isVisible(), true, "t5 (f): the sheet is still open (rows re-rendered in place)");
+      const offAgain = await page.waitForFunction(() => {
+        const b = document.getElementById("files-btn");
+        return b.className.indexOf("off") !== -1;
+      }, { timeout: 5000 }).then(() => btnLit());
+      assert(offAgain.cls.indexOf("off") !== -1, "t5 (f): the light re-evaluates to off (grey)");
+      assert.strictEqual(offAgain.pe, "none", "t5 (f): the light is inert again (no offers for the stream)");
+
+      // (g) session switch = a re-filter, no fetch: the other stream (id2)
+      // has its own offer — switching to it shows THAT offer, with NO extra
+      // GET /offers (a client-side filter of the already-received list).
+      // First close the (now empty) sheet, then switch via the session sheet.
+      await page.click("#files-x"); // close the empty sheet (its ✕)
+      const fetchesBeforeSwitch = offersFetches;
+      await page.click("#refresh"); // open the session sheet
+      await page.waitForSelector(`#sheet-list li[data-id='${id2}']`);
+      await page.click(`#sheet-list li[data-id='${id2}']`); // switch to id2
+      const litOther = await page.waitForFunction(() => {
+        const b = document.getElementById("files-btn");
+        return b.className.indexOf("lit") !== -1;
+      }, { timeout: 5000 }).then(() => btnLit());
+      assert(litOther.cls.indexOf("lit") !== -1, "t5 (g): the other stream's offer lights its own mail button");
+      assert.strictEqual(offersFetches, fetchesBeforeSwitch, "t5 (g): session switch is a re-filter, no fetch");
+      // And the re-filtered sheet now lists id2's offer (its name).
+      await page.click("#files-btn");
+      const rows3 = await page.waitForFunction(() =>
+        document.querySelectorAll("#files-list li").length > 0
+          ? Array.from(document.querySelectorAll("#files-list li")).map((li) => li.dataset.id)
+          : null, { timeout: 5000 });
+      assert.deepStrictEqual(rows3, [idB], "t5 (g): the switched-to stream's sheet lists its own offer");
+
+      // tidy up
+      const sheetVisible = await page.locator("#files-sheet").isVisible();
+      if (sheetVisible) await page.click("#files-x");
+      page.off("request", reqCount);
+      fs.rmSync(offerA, { force: true });
+      fs.rmSync(offerB, { force: true });
+      fs.rmSync(saved, { force: true });
+    }
+
     // ---- stored-token re-login: a new page in the same context skips
     // /auth — init() verifies the stored token against the bridge and
     // goes straight to the app.
@@ -693,7 +854,7 @@ async function testBrowser({ pw, port, token, tokenFile, id, bin, pane, paneFile
     }
 
     await context.close();
-    console.error("[test] web UI login → switcher → live pane → composer → autocomplete verified in a real browser");
+    console.error("[test] web UI login → switcher → live pane → composer → autocomplete + file offers verified in a real browser");
   } finally {
     await browser.close();
   }
@@ -821,6 +982,93 @@ async function testHttp({ port, token, id, bin, pane, paneFile }) {
     assert(html.includes('id="cmds"'), "served page carries the autocomplete dropdown element");
     assert(html.includes("./commands.js"), "served page imports the autocomplete helpers (matchCommands/buildCompletion)");
     assert(html.includes("/api/commands"), "served page fetches the command list from the bridge");
+  }
+
+  // ---- Web VII ticket 05 (HTTP mode): the offer endpoints the page drives,
+  // plus the served page's own wiring. The DOM behaviour (mail light, sheet
+  // rows, download) is browser-mode only; here the SAME page↔bridge
+  // contract: the page ships the button/sheet and imports offers.js;
+  // GET /offers is the page's one seed; POST /offers (the agent's loopback
+  // side) pushes a {"type":"files"} frame carrying the FULL list to every
+  // client (fan-out: the other session's offer rides the same frame);
+  // GET /offers/:id serves the bytes byte-exactly, and a deleted file
+  // re-stats to a 404 (the live-path contract the page's drop-on-404 relies on).
+  {
+    const offerA = path.join(os.tmpdir(), `webui-http-offer-a-${process.pid}.bin`);
+    const bytesA = Buffer.from("HTTP-OFFER-A-bytes-0123456789\nline2\n");
+    fs.writeFileSync(offerA, bytesA);
+    const nameA = path.basename(offerA);
+    // A second shared session: the "other stream" — the frame must carry
+    // the FULL list (both offers); the client filters to its own.
+    const id2 = `${id}-alt`;
+    const reg2 = await httpJson(port, "POST", "/sessions", {
+      id: id2, tmuxTarget: pane, name: "web-test-alt", cwd: "/tmp",
+      tmuxSocket: path.join(os.tmpdir(), "nonexistent-socket"), shared: true,
+    });
+    assert.strictEqual(reg2.status, 200, "t5 http: second shared session registers");
+
+    // Served page wiring: the button, the sheet, and the offers.js import.
+    assert(html.includes('id="files-btn"'), "served page carries the mail button (#files-btn)");
+    assert(html.includes('id="files-sheet"'), "served page carries the file sheet (#files-sheet)");
+    assert(html.includes('./offers.js'), "served page imports the offer helpers (./offers.js)");
+
+    // The page's connect-time seed: GET /offers (token-gated), empty shape.
+    const seed = await httpJson(port, "GET", `/offers?token=${token}`);
+    assert.strictEqual(seed.status, 200, "t5 http: GET /offers accepts the page's token");
+    assert(Array.isArray(seed.json.offers), "t5 http: GET /offers is the page's seed (an offers array)");
+
+    // A stream client on the open session, exactly as the page connects:
+    // it must observe the pushed {"type":"files"} frame (the live source).
+    let filesFrame = null;
+    const fw = new WebSocket(`ws://127.0.0.1:${port}/stream?token=${token}&session=${encodeURIComponent(id)}`);
+    await new Promise((res, rej) => { fw.on("open", res); fw.on("error", rej); });
+    fw.on("message", (d) => {
+      const t = d.toString();
+      if (t.startsWith("{")) {
+        try { const m = JSON.parse(t); if (m.type === "files") filesFrame = m; } catch {}
+      }
+    });
+
+    // The agent offers a file to the OPEN session: 200 + id, and the pushed
+    // frame carries the FULL list (it will gain the other offer below too).
+    const postA = await httpJson(port, "POST", "/offers", { session: id, path: offerA });
+    assert.strictEqual(postA.status, 200, "t5 http: agent offers a file (POST /offers)");
+    const idA = postA.json.id;
+    assert(typeof idA === "string" && idA.length > 0, "t5 http: the offer has an opaque id");
+    await waitFor(() => filesFrame && filesFrame.offers.length >= 1, 5000, "the pushed files frame lands");
+    assert(filesFrame.offers.some((o) => o.id === idA), "t5 http: the pushed frame carries the new offer");
+
+    // The agent offers to the OTHER session: the SAME frame is fanned out to
+    // every client and now carries the FULL list (both offers) — the fan-out
+    // the page filters to its open stream.
+    const offerB = path.join(os.tmpdir(), `webui-http-offer-b-${process.pid}.bin`);
+    fs.writeFileSync(offerB, Buffer.from("HTTP-OFFER-B-bytes\n"));
+    const postB = await httpJson(port, "POST", "/offers", { session: id2, path: offerB });
+    assert.strictEqual(postB.status, 200, "t5 http: agent offers a file to the OTHER session");
+    const idB = postB.json.id;
+    await waitFor(() => filesFrame && filesFrame.offers.length >= 2, 5000, "the re-pushed files frame carries the full list");
+    assert(filesFrame.offers.some((o) => o.id === idA) && filesFrame.offers.some((o) => o.id === idB),
+      "t5 http: the frame is the FULL list (fan-out: both sessions' offers ride it)");
+
+    // GET /offers/:id serves the offered bytes (the file the agent pointed
+    // at), byte-exactly — the download source.
+    const bytes = await fetch(`http://127.0.0.1:${port}/offers/${idA}?token=${token}`);
+    assert.strictEqual(bytes.status, 200, "t5 http: GET /offers/:id serves the offered file");
+    assert((bytes.headers.get("content-disposition") || "").includes(nameA),
+      "t5 http: the served bytes are named after the offer (attachment filename)");
+    const served = Buffer.from(await bytes.arrayBuffer());
+    assert(served.equals(bytesA), "t5 http: the served bytes are byte-identical to the offered file");
+
+    // The live-path contract: the file is deleted after the offer → the
+    // re-stat 404s (no frozen copy). This is what the page's drop-on-404
+    // (row drops + light re-evaluates) relies on.
+    fs.unlinkSync(offerA);
+    const gone = await fetch(`http://127.0.0.1:${port}/offers/${idA}?token=${token}`);
+    assert.strictEqual(gone.status, 404, "t5 http: a deleted file's offer re-stats to a 404 (the live path)");
+
+    fw.close();
+    fs.rmSync(offerA, { force: true });
+    fs.rmSync(offerB, { force: true });
   }
 
   s.w.close();
