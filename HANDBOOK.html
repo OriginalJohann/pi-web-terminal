@@ -269,191 +269,121 @@
 </header>
 
 <main>
-
   <nav class="toc" id="toc" aria-label="Table of contents">
     <h2>Contents</h2>
     <ol>
-      <li><a href="#pi-web-terminal">pi-web-terminal — Commands, Setup &amp; Testing</a></li>
+      <li><a href="#what">pi-web-terminal — What It Is</a></li>
+      <li><a href="#operation">Operation</a></li>
+      <li><a href="#production">Setup — Production (from the GitHub Repo)</a></li>
+      <li><a href="#local">Setup — from the Local Files</a></li>
+      <li><a href="#tests">Tests</a></li>
     </ol>
   </nav>
 
-<section class="card" id="pi-web-terminal">
+  <section class="card" id="what">
     <span class="repo-tag">workspaces/pi-web-terminal</span>
-    <h2>pi-web-terminal — Commands, Setup &amp; Testing</h2>
-    <p>Mirror your pi sessions to your phone over the LAN via tmux.
-       One shared password, no cloud, no daemon.</p>
+    <h2>pi-web-terminal — What It Is</h2>
 
-    <h3>Commands (inside pi — flat names, no subcommands)</h3>
+    <p>Mirror your [pi](https://pi.dev) sessions to your phone over the LAN via tmux — a mirror, not a second keyboard: the phone renders exactly what tmux renders, keystrokes land in the pane. One shared password, no cloud, no daemon. Plain HTTP by default (intent: reach it through your WireGuard/FritzBox tunnel), optional TLS via two env vars.</p>
+    <h3>Features</h3>
+    <ul>
+      <li><strong>1:1 pane mirror</strong> – <code>capture-pane</code> polling @150 ms, full TUI fidelity (colors, blocks, layouts), ≤150 ms latency, zero side effects on the pane</li>
+      <li><strong>Input</strong> – composer (text → <code>send-keys -l</code>) + Esc/Enter/↑/↓ toolbar; slash-command &amp; skill autocomplete from the live session manifest</li>
+      <li><strong>Session management</strong> – auto-registration of tmux panes running pi, <code>/mirror-*</code> commands, handover of non-tmux pi sessions into tmux (<code>/mirror-phone</code>, <code>/mirror-tmux</code>)</li>
+      <li><strong>File offers</strong> – the <code>mirror_offer</code> tool: local files downloadable from the phone (LAN), size-cap enforced</li>
+      <li><strong>Security</strong> – one shared password, loopback-only REST, failed-login rate limit; state follows the user (<code>~/.pi/mirror/</code>), never the install</li>
+    </ul>
+  </section>
+
+  <section class="card" id="operation">
+    <span class="repo-tag">workspaces/pi-web-terminal</span>
+    <h2>Operation</h2>
+
+    <p>All control happens through flat <code>/mirror-*</code> commands inside pi (no subcommands).</p>
+    <h3>Commands</h3>
     <table>
-      <tr><th>Command</th><th>What it does</th></tr>
-      <tr><td><code>/mirror-status</code></td>
-          <td>Pane id, socket, bridge up/down, sharing state, phone URL, password state.
-              Works with and without tmux.</td></tr>
-      <tr><td><code>/mirror-start</code></td>
-          <td><strong>Auto-starts the bridge</strong> (if needed) and shares this pane:
-              shows up in the phone's session list.</td></tr>
-      <tr><td><code>/mirror-stop</code></td>
-          <td>Unshares this pane (bridge keeps running).</td></tr>
-      <tr><td><code>/mirror-name &lt;text&gt;</code></td>
-          <td>Rename the session in the phone's session list.</td></tr>
-      <tr><td><code>/mirror-password</code></td>
-          <td>Opens the password file in pi's built-in editor; submit = new password, live.
-              Empty submit = unchanged.</td></tr>
-      <tr><td><code>/mirror-tmux</code></td>
-          <td>For pi <strong>outside</strong> tmux: confirms, hands over to a tmux session
-              that resumes this session file (<code>pi --session &lt;file&gt;</code>), then
-              exits this pi (decline keeps this pi running). Ephemeral sessions are refused.</td></tr>
-      <tr><td><code>/mirror-phone [WxH]</code></td>
-          <td>Spawn a phone-sized tmux session (<code>pi-phone-*</code>) running
-              <code>pi --fork &lt;this session's file&gt;</code> — the conversation the
-              command was run in, continued in the phone pane (fork, not resume: this pi
-              stays alive, two live pis must not share one session file; no file → fresh pi).
-              Shared to the phone list. <code>WxH</code> = cols x rows (default 50x100).</td></tr>
-      <tr><td><code>/mirror-phone-stop</code></td>
-          <td>Stop (kill) the phone mirror sessions this pi spawned (matched by this pi's pid
-              — never other pi processes' mirrors, never pi's own session).</td></tr>
+      <thead><tr><th>Command</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>/mirror-status</code></td><td>Pane id, socket, bridge up/down, sharing state, phone URL, password state. Works with and without tmux.</td></tr>
+        <tr><td><code>/mirror-start</code></td><td>Auto-starts the bridge (if needed) and shares this pane: shows up in the phone's session list.</td></tr>
+        <tr><td><code>/mirror-stop</code></td><td>Unshares this pane (bridge keeps running).</td></tr>
+        <tr><td><code>/mirror-name &lt;text&gt;</code></td><td>Rename the session in the phone's session list.</td></tr>
+        <tr><td><code>/mirror-password</code></td><td>Opens the password file in pi's built-in editor; submit = new password, live. Empty submit = unchanged.</td></tr>
+        <tr><td><code>/mirror-tmux</code></td><td>For pi outside tmux: confirms, hands over to a tmux session that resumes this session file (<code>pi --session &lt;file&gt;</code>), then exits this pi (decline keeps this pi running). Ephemeral sessions are refused.</td></tr>
+        <tr><td><code>/mirror-phone [WxH]</code></td><td>Spawn a phone-sized tmux session (<code>pi-phone-*</code>) running <code>pi --fork &lt;this session's file&gt;</code> — the conversation the command was run in, continued in the phone pane (fork, not resume: this pi stays alive, two live pis must not share one session file; no file → fresh pi). Shared to the phone list. <code>WxH</code> = cols x rows (default 50x100).</td></tr>
+        <tr><td><code>/mirror-phone-stop</code></td><td>Stop (kill) the phone mirror sessions this pi spawned (matched by this pi's pid — never other pi processes' mirrors, never pi's own session).</td></tr>
+      </tbody>
     </table>
-
-    <h3>Setup — Nix systems</h3>
+    <h3>Day-to-day flow</h3>
     <ol>
-      <li><strong>Get a shell with tmux</strong> (and node, if pi isn't already installed) —
-          the shared shells live in the Home Repo, workspaces keep no own copies:
-<pre><code>cd /Data/ai/flosDevBox &amp;&amp; nix-shell pi_shell.nix</code></pre>
-          Or install tmux permanently (e.g. into your NixOS configuration / a nix profile)
-          if you don't want the shell every time.</li>
-      <li><strong>Make sure pi works</strong> in that environment (your normal pi install —
-          it brings its own node; the bridge is started under that same node, so the shell
-          does <strong>not</strong> need node on PATH for the bridge).</li>
-      <li><strong>Use the extension</strong> — either ad hoc for one run (pi also resolves a
-          package path):
-<pre><code>pi --extension .</code></pre>
-          or install it for all your pi sessions (repo root == package root, so install the
-          repo itself). Two source kinds:
-<pre><code>pi install git:git@github.com:OriginalJohann/pi-web-terminal@home-repo-pi-web-terminal   # direct install (a copy)
-pi install /path/to/pi-web-terminal   # local path: loaded from that checkout, no copy (dev/reference mode)</code></pre>
-          The <code>git:</code> form is the direct install: pi clones the repo into
-          <code>~/.pi/agent/git/github.com/OriginalJohann/pi-web-terminal</code>, checks out the
-          pinned ref, and runs <code>npm install --omit=dev</code> there — pi then loads the
-          extension from that copy, independent of any local checkout. The local-path form
-          loads the extension from the resolved path <em>without copying</em> — fine for
-          development against a working tree, not the installed form. Update flow:
-          commit + push to the branch, then <code>pi update --extensions</code> — pi
-          reconciles the clone to the ref and reinstalls the declared dependencies.
-          <p><strong>Where the extension finds <code>bridge/</code></strong> (first match wins):
-          the package root always ships <code>bridge/</code> next to <code>index.ts</code> —
-          <code>&lt;install dir&gt;/bridge/</code>, and <code>&lt;pi cwd&gt;/bridge/</code> when you
-          run pi from this checkout root. A direct (git) install therefore runs its
-          bridge from the installed copy; only the local-path form runs it from the
-          checkout itself.</p></li>
-      <li><strong>Run pi inside tmux</strong> (fresh or existing server — any socket; the
-          extension reads <code>$TMUX</code> / <code>$TMUX_PANE</code> and works with
-          <code>-L &lt;socket&gt;</code> setups too):
-<pre><code>tmux new -s work        # or: tmux attach
-# inside a pane, cwd = this workspace:
-cd /path/to/pi-web-terminal
-pi</code></pre></li>
-      <li><strong>Share it</strong>: in pi type <code>/mirror-start</code>. The output is your
-          phone URL, e.g. <code>http://192.168.178.20:30840</code>.</li>
-      <li><strong>On the phone</strong>: open that URL, log in with the password from
-          <code>~/.pi/mirror/token</code>, tap the session, type.
-          <code>/mirror-stop</code> when you're done.</li>
+      <li><p>Run pi inside tmux (fresh or existing server — any socket; the extension reads <code>$TMUX</code>/<code>$TMUX_PANE</code> and works with <code>-L &lt;socket&gt;</code> setups too).</p></li>
+      <li><p>In pi type <code>/mirror-start</code>. The output is your phone URL, e.g. <code>http://192.168.178.20:30840</code>.</p></li>
+      <li><p>On the phone: open that URL, log in with the password from <code>~/.pi/mirror/token</code>, tap the session, type.</p></li>
+      <li><p><code>/mirror-stop</code> when you're done.</p></li>
     </ol>
-    <p>The bridge keeps running after pi exits (it's a detached process). Stop it manually
-       if you want: <code>kill $(cat &lt;install-dir&gt;/.runtime/bridge.pid)</code>
-       (a standalone <code>node bridge/server.mjs</code> you started yourself: just leave its
-       terminal, it writes no pid file).</p>
-    <p>Override the port with <code>MIRROR_PORT=&lt;port&gt;</code> in the environment of the
-       pi that starts it.</p>
+    <h3>Bridge lifecycle</h3>
+    <blockquote>The bridge keeps running after pi exits (it's a detached process). Stop it manually if you want: <code>kill $(cat &lt;install-dir&gt;/.runtime/bridge.pid)</code> (a standalone <code>node bridge/server.mjs</code> you started yourself: just leave its terminal, it writes no pid file). Override the port with <code>MIRROR_PORT=&lt;port&gt;</code> in the environment of the pi that starts it.</blockquote>
+    <p>The <code>mirror_offer</code> tool (used by the agent) makes local files downloadable from the phone's file sheet on the LAN; size caps are enforced.</p>
+  </section>
 
+  <section class="card" id="production">
+    <span class="repo-tag">workspaces/pi-web-terminal</span>
+    <h2>Setup — Production (from the GitHub Repo)</h2>
+
+    <p>Production = install the package from the public GitHub repo so all your pi sessions get the extension, then run pi inside tmux.</p>
+    <h3>Prerequisites</h3>
+    <ul>
+      <li>tmux (any recent version — the tested path is 3.8; the design only needs <code>capture-pane</code>, <code>send-keys</code>, <code>has-session</code>, <code>display-message</code>, sockets)</li>
+      <li>Node.js ≥ 18 — whatever your pi install uses is fine (the bridge runs under the node that runs pi)</li>
+      <li>a phone on the same LAN (or through your WireGuard/FritzBox tunnel); firewall must allow TCP/30840 (or your chosen <code>MIRROR_PORT</code>) — on Linux <code>ss -ltnp | grep 30840</code> shows it bound to all interfaces</li>
+    </ul>
+    <h3>Install the extension (from git)</h3>
+<pre><code>pi install git:github.com/OriginalJohann/pi-web-terminal # direct install (a copy)</code></pre>
+    <p>The <code>git:</code> form is the direct install: pi clones the repo into <code>~/.pi/agent/git/github.com/OriginalJohann/pi-web-terminal</code>, checks out the pinned ref, and runs <code>npm install --omit=dev</code> there — pi then loads the extension from that copy, independent of any local checkout. The bridge lives inside the package (<code>bridge/</code>, shipped by the <code>files</code> boundary next to <code>index.ts</code>), and the one runtime dependency (<code>ws</code>) is declared at the package root — <code>npm install --omit=dev</code> runs in the installed copy automatically, so the install is complete: no further step needed.</p>
+    <p><strong>Update flow:</strong> commit + push to the branch, then <code>pi update --extensions</code> — pi reconciles the clone to the ref and reinstalls the declared dependencies.</p>
+    <h3>Run it</h3>
+<pre><code>tmux new -s work # or: tmux attach
+# inside a pane:</code></pre>
+    <p>start pi, then <code>/mirror-start</code> — see the Operation section.</p>
     <h3>Optional TLS &amp; login rate limit</h3>
     <ul>
-      <li><strong>TLS</strong>: set <code>MIRROR_TLS_CERT</code> and <code>MIRROR_TLS_KEY</code>
-          (paths to an existing cert and key file, e.g. from your reverse-proxy or a
-          self-signed pair) in the bridge's environment → it serves
-          <code>https://</code> / <code>wss://</code> instead of plain HTTP. Default (unset):
-          plain HTTP, unchanged. Files missing/unreadable → the bridge fails fast with a
-          clear error in <code>bridge.log</code> and exits (so a half-configured TLS setup
-          is loud, not silent).</li>
-      <li><strong>Login rate limit</strong>: 5 failed logins OR token checks from one IP
-          within 60 s lock that IP for 30 s (<code>/auth</code> returns 429, token-gated
-          endpoints like <code>GET /sessions</code> and <code>WS /stream</code> reject —
-          token guessing is throttled like password guessing). While locked, even the
-          correct password/token is rejected. One success or 60 s of quiet resets the
-          counter. In-memory only — restarting the bridge clears lockouts.</li>
+      <li><strong>TLS</strong>: set <code>MIRROR_TLS_CERT</code> and <code>MIRROR_TLS_KEY</code> (paths to an existing cert and key file, e.g. from your reverse-proxy or a self-signed pair) in the bridge's environment → it serves <code>https://</code>/<code>wss://</code> instead of plain HTTP. Default (unset): plain HTTP, unchanged. Files missing/unreadable → the bridge fails fast with a clear error in <code>bridge.log</code> and exits (so a half-configured TLS setup is loud, not silent).</li>
+      <li><strong>Login rate limit</strong>: 5 failed logins OR token checks from one IP within 60 s lock that IP for 30 s (<code>/auth</code> returns 429, token-gated endpoints like <code>GET /sessions</code> and WS <code>/stream</code> reject — token guessing is throttled like password guessing). While locked, even the correct password/token is rejected. One success or 60 s of quiet resets the counter. In-memory only — restarting the bridge clears lockouts.</li>
     </ul>
+  </section>
 
-    <h3>Setup — non-Nix systems</h3>
-    <p>Same five ingredients: <strong>tmux</strong>, <strong>Node.js</strong> (for pi),
-       <strong>this repo</strong>, the extension, a phone on the same LAN (or through your
-       WireGuard/FritzBox tunnel).</p>
-    <ol>
-      <li><strong>Install tmux</strong> — any recent version (the tested path is 3.8; the
-          design only needs <code>capture-pane</code>, <code>send-keys</code>,
-          <code>has-session</code>, <code>display-message</code>, sockets):
-        <ul>
-          <li>Debian/Ubuntu: <code>sudo apt install tmux</code></li>
-          <li>Fedora: <code>sudo dnf install tmux</code></li>
-          <li>openSUSE: <code>sudo zypper install tmux</code></li>
-          <li>Arch: <code>sudo pacman -S tmux</code></li>
-          <li>macOS: <code>brew install tmux</code></li>
-        </ul></li>
-      <li><strong>Install Node.js ≥ 18</strong> — whatever your pi install uses is fine
-          (the bridge runs under the node that runs pi). If you're installing pi fresh on
-          this machine, that's it.</li>
-      <li><strong>Install the bridge's one dependency</strong> (already done in this working
-          copy; needed for a fresh clone):
-<pre><code>npm install        # at the repo root (= package root); installs: ws</code></pre></li>
-      <li><strong>Install the extension</strong> (same two source kinds as Nix, step 3 —
-          the direct <code>git:</code> install with the ref pinned to the working branch, or
-          the local-path form for dev/reference use).
-          The bridge lives inside the package (<code>bridge/</code>, shipped by the
-          <code>files</code> boundary next to <code>index.ts</code>), and the one runtime
-          dependency (<code>ws</code>) is declared at the package root: a git install runs
-          <code>npm install --omit=dev</code> in the installed copy automatically, a
-          local-path install uses the working copy in place — so the install is
-          complete: no further step needed.</li>
-      <li><strong>tmux → pi → <code>/mirror-start</code></strong> — identical to Nix steps
-          4–5 above. <code>~/.pi/mirror/</code> (password, config) is created on first
-          use; <code>&lt;install dir&gt;/.runtime/</code> (log, pid) next to the package.</li>
-    </ol>
-    <blockquote>If the phone can't reach the bridge: firewall on the LAN interface must
-       allow TCP/30840 (or your chosen <code>MIRROR_PORT</code>); on Linux
-       <code>ss -ltnp | grep 30840</code> shows it bound to all interfaces.</blockquote>
+  <section class="card" id="local">
+    <span class="repo-tag">workspaces/pi-web-terminal</span>
+    <h2>Setup — from the Local Files</h2>
 
-    <h3>Development &amp; testing</h3>
+    <p>Run the extension from this checkout instead of a git install.</p>
+    <h3>One-off run</h3>
+<pre><code>pi --extension . # also resolves the package path from the checkout root</code></pre>
+    <h3>Local-path install (development / reference mode)</h3>
+<pre><code>pi install /path/to/pi-web-terminal # local path: loaded from that checkout, no copy</code></pre>
+    <p>The local-path form loads the extension from the resolved path without copying — fine for development against a working tree, not the installed form.</p>
+    <h3>Where the extension finds <code>bridge/</code> (first match wins)</h3>
     <ul>
-      <li><strong>Never test against your real tmux server.</strong> Use an isolated socket:
-          <code>tmux -L mirror-test new -s demo 'bash'</code>, drive the bridge with
-          <code>node bridge/server.mjs</code> in a foreground shell, or let
-          <code>/mirror-start</code> do it.</li>
-      <li>The bridge is a plain <code>node bridge/server.mjs</code> — standalone it
-          logs to <code>~/.pi/mirror/bridge.log</code>; spawned by the extension,
-          log/pid/manifest live in <code>&lt;install dir&gt;/.runtime/</code>. Config: <code>mirror.json</code> in the user-state dir
-          <code>~/.pi/mirror/</code> — next to the shared secret, so a reinstall can
-          never wipe config or the password. It appears on first load (migrated
-          from a package-root <code>mirror.json</code> if you had one there, otherwise
-          seeded with the explicit defaults); the package ships its
-          <code>mirror.json</code> as the reference shape only — edit
-          <code>~/.pi/mirror/mirror.json</code>: <code>{"historyLimit": 20000, "logging": true}</code>;
-          absent file/keys fall back to those defaults.</li>
-      <li><code>scratchpad/</code> holds throwaway test scripts (not part of the product).</li>
-      <li><code>npm run check</code> (at the repo root) — the one documented gate
-          (typecheck, then lint, then the test suite): real tmux on an isolated socket,
-          random port; covers registration, input roundtrip, close-kills-pane,
-          dead-session sweep — and drives the <strong>extension itself</strong> (a fake-pi
-          fixture loads the real factory): the full extension lifecycle contract —
-          bridge-restart survival, rename survival, <code>/new</code> single-entry,
-          <code>quit</code> deregistration, <code>/mirror-start</code>/<code>/mirror-stop</code>
-          share toggle. <strong>No manual checks are required before shipping extension
-          changes — the suite is the recorded check.</strong> Enforced in CI:
-          <code>.github/workflows/checks.yml</code> runs exactly this command on every
-          push/PR (+ <code>npm pack --dry-run</code> — the files-boundary proof). The tests
-          live in the repo-root <code>test/</code> dir, <strong>outside</strong> the
-          package's <code>files</code> boundary (<code>index.ts</code>, <code>lib/</code>,
-          <code>bridge/</code>, <code>mirror.json</code>) — a dev artifact, never shipped by
-          <code>npm pack</code> / <code>pi install</code>.</li>
-      <li>Spec-driven development: specs live in this repo&apos;s git-ignored <code>.scratch/</code> lane; domain language in <code>GLOSSARY.md</code>; decisions in <code>docs/adr/</code>. Plan/history: <code>plans/</code>.</li>
+      <li>the package root always ships <code>bridge/</code> next to <code>index.ts</code> — <code>&lt;install dir&gt;/bridge/</code>,</li>
+      <li>and <code>&lt;pi cwd&gt;/bridge/</code> when you run pi from this checkout root.</li>
     </ul>
+    <p>A direct (git) install therefore runs its bridge from the installed copy; only the local-path form runs it from the checkout itself.</p>
+    <h3>Environment &amp; config</h3>
+    <ul>
+      <li>On Nix systems, the shared dev shells live in the Home Repo (workspaces keep no own copies): <code>cd /Data/ai/flosDevBox &amp;&amp; nix-shell pi_shell.nix</code> — or install tmux permanently (e.g. into your NixOS configuration / a nix profile).</li>
+      <li>Make sure pi works in that environment (your normal pi install — it brings its own node; the bridge is started under that same node, so the shell does not need node on PATH for the bridge).</li>
+      <li>On non-Nix systems for a fresh checkout: <code>npm install</code> at the repo root (= package root) — installs the one dependency <code>ws</code>.</li>
+    </ul>
+    <p>User state lives in <code>~/.pi/mirror/</code> (password, config) — created on first use; log/pid in <code>&lt;install dir&gt;/.runtime/</code>. The authoritative config is <code>~/.pi/mirror/mirror.json</code> (package-root <code>mirror.json</code> ships only the reference shape; absent file/keys fall back to its defaults, e.g. <code>{"historyLimit": 20000, "logging": true}</code>).</p>
+  </section>
+
+  <section class="card" id="tests">
+    <span class="repo-tag">workspaces/pi-web-terminal</span>
+    <h2>Tests</h2>
+
+    <p>The one documented gate (also what CI runs, <code>.github/workflows/checks.yml</code> — typecheck, then lint, then the test suite):</p>
+<pre><code>./run_tests.sh # = npm run check (at the repo root)</code></pre>
+    <p><strong>What is tested:</strong> the real tmux on an isolated socket, random port — registration, input roundtrip, close-kills-pane, dead-session sweep — plus the extension itself (a fake-pi fixture loads the real factory): bridge-restart survival, rename survival, <code>/new</code> single-entry, quit deregistration, <code>/mirror-start</code>/<code>/mirror-stop</code> share toggle. No manual checks are required before shipping extension changes — the suite is the recorded check. Never test against your real tmux server: use an isolated socket (<code>tmux -L mirror-test …</code>). CI additionally runs <code>npm pack --dry-run</code> as the files-boundary proof.</p>
   </section>
 
   <footer class="page-foot">
@@ -470,7 +400,11 @@ pi</code></pre></li>
 <nav id="navPanel" aria-label="Table of contents">
   <h4>Contents</h4>
   <ol>
-    <li><a href="#pi-web-terminal">pi-web-terminal — Commands, Setup &amp; Testing</a></li>
+    <li><a href="#what">pi-web-terminal — What It Is</a></li>
+    <li><a href="#operation">Operation</a></li>
+    <li><a href="#production">Setup — Production (from the GitHub Repo)</a></li>
+    <li><a href="#local">Setup — from the Local Files</a></li>
+    <li><a href="#tests">Tests</a></li>
   </ol>
 </nav>
 
