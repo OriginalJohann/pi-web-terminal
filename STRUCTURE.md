@@ -1,74 +1,64 @@
-# STRUCTURE
+# STRUCTURE.md
 
 Workspace: `pi-web-terminal` — a `pi` extension + local bridge + mobile web UI that mirrors tmux-backed pi sessions 1:1 over the LAN.
 
 ```
 pi-web-terminal/
-├── AGENTS.md                     # agent workflow rules (read before any task)
+├── AGENTS.md                     # agent workflow rules (read first)
 ├── STRUCTURE.md                  # this file
-├── README.md                     # project overview (setup/commands/testing → HANDBOOK.html)
+├── README.md                     # overview; setup/commands/testing → HANDBOOK.html
 ├── HANDBOOK.html                 # User Handbook (setup, commands, testing)
-├── GLOSSARY.md                   # domain language (mirror, phone mirror, handover, keep-alive, …)
+├── GLOSSARY.md                   # domain language
 ├── docs/
-│   ├── conventions.md                    # on-demand reference: check-gate wiring, config/state dirs, rate limit, port, tmux-test isolation
+│   ├── conventions.md            # check-gate wiring, config/state dirs, gotchas
 │   ├── adr/
 │   └── research/
-│       ├── alternatives-to-tmux-mirroring_2026-12-29.md   # within-tmux alternatives to capture-pane polling (control mode, pipe-pane, PTY owners, pi RPC/SDK) — settled: control-mode client
-│       └── state-of-the-art-web-terminal-vs-tmux_2026-12-30.md   # SOTA web-terminal approaches vs tmux itself (direct PTY+WS, runbaypty, Zellij web client) — settled: keep tmux, control-mode now, watch runbaypty v1
-├── .github/workflows/checks.yml  # CI: runs EXACTLY the one documented gate (`npm run check`, + `npm pack --dry-run` — the files-boundary proof) — the gate wiring
-├── plans/                        # one file per task, timestamped snake_case (AGENTS rule) — historical record only
-├── run_tests.sh                  # hub convention: full test-suite wrapper (npm test; dev box: MIRROR_WEBUI_NO_BROWSER=1 ./run_tests.sh)
+│       ├── alternatives-to-tmux-mirroring_2026-12-29.md   # settled: control-mode client
+│       └── state-of-the-art-web-terminal-vs-tmux_2026-12-30.md   # settled: keep tmux, control-mode
+├── .github/workflows/checks.yml  # CI: the one documented gate
+├── plans/                        # one file per task; historical record only
+├── run_tests.sh                  # hub convention: full test-suite wrapper
 ├── .scratch/                     # local issue-tracker lane (git-ignored)
-│   └── 01-pi-web-terminal-fully-automated/  # spec.md + issues/ for the fully-automated verification & pi-install packaging effort
-├── scratchpad/                   # temporary working files (git-ignored; deleted after confirmed commits)
-├── test/
-│   ├── bridge.test.mjs           # integration test (run via `npm test`); dev-only — lives in test/, OUTSIDE the package's `files` boundary, so npm pack / pi install never ship it; also unit-home of the pure helpers (screen/commands/frames/offers — the offer-list is web/offers.js, Web VII ticket 04: testOffers beside testFrames/testCommands), incl. the feature 02 /skill: match-rule scope
-│   ├── handover.test.mjs         # handover module tests: drive lib/handover.mjs through its interface with injected effects + time (no tmux, no bridge, no real waits) — same run path (npm test)
-│   ├── fake-pi.mts               # fake-pi fixture: loads the REAL extension factory and drives it (emit session_start/shutdown, invoke registered commands) with a RECORDED context (ui.notify/confirm/editor/waitForIdle/shutdown) AND a recorded session command list (createFakePi({commands}) → pi.getCommands(); SlashCommandInfo shape, skills `skill:<name>`) AND a recorded tool list (registerTool recorder: tools()/invokeTool(name, params, ctx) drive execute against the recorded context); typed against the installed pi's extension types (one contract, two consumers); .mts so the gate's NodeNext tsc treats it as ESM (dev-only, outside the package)
-│   ├── extension.test.mjs        # extension demo test: fixture loads the real factory, emits session_start in a tmux env -> registration + /mirror-start observable on the REAL bridge seam (ticket 06 acceptance); feature 02 (Web IV): the manifest the REAL factory writes is exactly the recorded session command list with the projected hints (extension seam), under the MIRROR_STATE_DIR state-dir seam (set before the factory import, same pattern as MIRROR_CONFIG_FILE — the extension honors the same override the bridge's manifest reader does, so the manifest/log/pid all move to the throwaway dir together) + the clobber regression: the live state files (user-state manifest + the old install-dir .runtime) are byte-identical before vs after (a test run must never write them) + the install-location regression (child process, throwaway HOME, MIRROR_STATE_DIR unset, real extension entry imported from a FAKE install dir copied into the temp home): first load migrates the last manifest into ~/.pi/mirror/runtime/ — <install>/.runtime wins over ~/.pi/mirror/commands.json (newest first), one-shot (the new file's existence is the marker), and with the install's .runtime gone the user-state fallback is the source. Web VII ticket 03: the `mirror_offer` tool — the REAL factory registers it (name/description/promptSnippet/parameters asserted through the fixture) and its execute is driven against the REAL bridge seam: local file refusals (directory/missing/over-cap, cap named), success (offer row for this session, the download URL fetchable byte-exact, replace-on-re-offer, single row), the not-shared refusal (registered-but-unshared pane), and two CHILD-process cases: the bridge-not-running refusal (dead port — the gate is checked BEFORE the file checks, so a directory with a dead bridge says bridge-not-running) and the maxOfferMb env flow (child: throwaway config maxOfferMb:1, REAL /mirror-start spawns the REAL bridge, an over-cap POST straight to the bridge → 413 naming the 1 MiB config value — the bridge is the single source of truth) — same run path (npm test)
-│   ├── web-ui.test.mjs         # web UI in a REAL browser (ticket 09, Web I): the page driven by headless Chromium (Playwright resolved at runtime, NEVER a package dep: MIRROR_WEBUI_PLAYWRIGHT → package node_modules → pi's global ~/.pi/agent/npm/node_modules install) against the same test bridge — login wrong/correct password, token in localStorage, sheet lists the shared session, live pane (marker typed into the tmux pane lands in the rendered terminal), size frame applied (100 rendered rows, 50-col capture cap), stored-token re-login, rejected-token → login screen. Ticket 10 (Web II, same file): single-line composer submit (raw line + final submit CR reaches the pane), multi-line composer (raw line, altenter between lines, submit after last line, NO trailing newline — asserted byte-exact against the pane's own stdin, captured by running the pane as `cat | tee <file>`), toolbar key buttons esc/enter/up/down reach the pane with the right byte effects — asserted through the pane's captured screen (full round trip: browser → bridge → tmux pane → captured back). Ticket 11 (Web III, same file): slash-command autocomplete — a slash token shows the dropdown of matching commands (name + description + argument hint), the rows exactly the live GET /api/commands list filtered by the documented match rule (web/commands.js:matchCommands semantics; unit-tested in bridge.test.mjs) — the list source seeded on disk BEFORE bridge start is the extension manifest in the exact shape index.ts:writeManifest writes + one seeded pi 1.6.0 prompt template + the bridge's built-ins, never a fixture; tap/Tab completion fills the composer (trailing space ONLY for optional-arg hints, required get none) and keeps focus; the completed form submits verbatim (byte-exact pane-side oracle); the dropdown closes on send (composer cleared) and on outside pointerdown (composer text kept), inside-composer typing re-filters and re-opens. The playwright resolver treats a resolvable install whose browser is not executable as unavailable (launch would fail opaquely) — same HTTP-level fallback: the page's own endpoints with the /auth token (login form + stored-token contract in the served page, GET /sessions listing, WS stream live screen frame + 100x50 size frame, ticket 11: the dropdown's list source via the page's /api/commands + the served page's dropdown wiring — #cmds element, ./commands.js import, /api/commands fetch; the DOM behaviour is browser-mode only). Feature 02 (Web IV, same file): skill autocomplete — the manifest seed carries a skill entry in the exact shape index.ts:writeManifest projects (skill:<name>, frontmatter description, [request] hint); /skill: opens the dropdown with the skill row (name/description/hint rendered), tap/Tab completes /skill:<name> (trailing space, focus kept), the filled form submits verbatim (byte-exact pane-side oracle), a plain / query shows no skill rows — same HTTP-level fallback: same list-source assertions (DOM behaviour browser-mode only) — same run path (npm test). Feature 03 (Web V, same file): dropdown seam contract — with the dropdown open on a `/` token its bottom edge sits EXACTLY on the composer's (#composer textarea) top edge (flush seam, ±1px: no terminal, no gap between list and field) AND the composer's bounding box is fully below the list's bottom edge (the field is never covered), asserted at the composer's minimum height, after it has grown to the 120px cap (caret set INSIDE the first token — the dropdown deliberately closes once the cursor leaves the first token, so the grown phase fires the page's own input event), AND after a viewport change (window resize re-anchor — landscape swap, then restored), plus the open list's height within its 180px cap (DOM behaviour browser-mode only) — same run path (npm test)
-│   └── extension-checks.test.mjs # extension checks (tickets 07+08): fixture + real extension on a REAL tmux pane/socket against the real bridge — the full manual-check procedure, automated: rename survives the keep-alive re-POSTs; shared flag + name survive a bridge restart (seed + re-POST, deterministic keep-alive proof: the seed's sessionFile:"" is merged back in by the re-POST); quit deregisters, non-quit (reload) does not; /new single-entry (one list entry, correctly shared, no {type:"closed"} frame — the deregister guard window passes); start/stop toggle (/mirror-start → shared on, /mirror-stop → off, via the explicit PATCH share path). Keep-alive shortened via the MIRROR_KEEPALIVE_MS env seam (no real 60 s wait) — same run path (npm test)
-├── .pi/remote-pi/config.json     # pi remote config (tracked, machine-local artifact)
+│   └── 01-pi-web-terminal-fully-automated/  # fully-automated verification effort
+├── scratchpad/                   # temp files; deleted after confirmed commits
+├── test/                         # dev-only; outside the package's files boundary
+│   ├── bridge.test.mjs           # bridge integration + pure-helper units
+│   ├── handover.test.mjs         # handover state machine, injected effects
+│   ├── fake-pi.mts               # fixture: real factory, recorded context
+│   ├── extension.test.mjs        # real factory vs real bridge seam
+│   ├── web-ui.test.mjs           # web UI in a real browser
+│   └── extension-checks.test.mjs # real tmux pane/socket vs real bridge
+├── .pi/remote-pi/config.json     # pi remote config (machine-local)
 │
-│  ── THE extension package (repo root == package root, pi-discord-bridge layout) ──
-├── package.json              # name: pi-tmux-mirror, "pi": {"extensions": ["./index.ts"]}; "files" = [index.ts, lib/, bridge/, mirror.json]; owns scripts (start/test/check) and the runtime dep (ws)
-├── package-lock.json         # pinned deps (npm)
-├── mirror.json               # prefilled config with EXPLICIT defaults — the REFERENCE SHAPE only; the authoritative config lives in the user-state dir (~/.pi/mirror/) — see Conventions
-├── index.ts                  # pi extension (package entry): registration, /mirror-*, auto-starts bridge (boot-error safety net → README state table). THE COMMAND-MANIFEST WRITER: session_start projects the session's full command list (pi.getCommands — extension commands, prompt templates, skills `skill:<name>`) into the manifest (own hints kept, skills `[request]`, prompts none — see GLOSSARY: command manifest). THE OFFER TOOL: registers `mirror_offer` at factory load (every pi session, a tool NOT a command — LLM-callable, system-prompt snippet present) — refusals in order: bridge not running / pane not shared / not a regular file / unreadable / over the offer size cap (cap named), then POST /offers loopback + the download address (LAN) in the result; the hand-rolled parameter schema is plain JSON schema (no typebox import: the extension must stay loadable from a bare copy of its own files). BRIDGE STATE DIR = the user-state dir (~/.pi/mirror/runtime/ — manifest + log + pid; MIRROR_STATE_DIR override) + one-shot manifest migration from the old locations (<install>/.runtime, then ~/.pi/mirror/commands.json) on first load — state follows the user, never the install (see Conventions). The /mirror-phone + /mirror-tmux handovers are THIN GLUE over lib/handover.mjs (build effects, map result → messages)
-├── lib/                      # deep modules (plain .mjs, hand-written .d.mts for the entry's typecheck — no build step)
-│   ├── handover.mjs          # handover state machine BEHIND a deep interface: runHandover + paneCommand; one entry point, every effect injected (spawn, poll, share, probe, capture, readLog, onEvent, time), a result out (ready/slow/died/spawn-failed/refused). The extension is the only caller.
-│   └── handover.d.mts        # declarations for handover.mjs (tsc maps `./lib/handover.mjs` → this)
-└── bridge/                   # Node HTTP+WS bridge, small module split (dep: ws only)
-    ├── nerdfont.woff2 / nerdfont-bold.woff2   # bundled Nerd Font (pi TUI glyphs, no system fonts)
-    ├── server.mjs            # HTTP router + /stream WS wiring + lifecycle (listen/TLS, shutdown, startup validation). Imports the split modules below; the entry point.
-    ├── auth.mjs              # shared secret (token file, mtime-cached — live changes picked up without restart) + /auth rate limiting (initAuth/currentSecret/checkAuth)
-    ├── registry.mjs          # session registry Map + per-session capture loop + fan-out (broadcast/broadcastSessions/broadcastFiles — the {type:"files"} offer-list frame, Web VII ticket 02) + liveness sweep (startLivenessSweep; sweep drop also drops the offers and pushes the files frame); scrollback cap SCROLLBACK_LINES from MIRROR_HISTORY_LIMIT
-    ├── offers.mjs            # in-memory file-offer registry (Web VII): offer in, bytes out — opaque ids, (session, resolved path) replace-on-re-offer, per-registration cascade (dropSession), offer size cap MIRROR_MAX_OFFER_MB (default 100, absent/malformed → 100) enforced at offer time; offers die with the registration, in-memory only
-    ├── config.mjs            # user-config reader: loadConfig/resolveExtDir/resolveConfigFile — authoritative file in the user-state dir (next to the shared secret); first load where it is absent: migrate an old-location (package-root) mirror.json once, or seed the built-in defaults (defaults on absent/malformed, never throws); the extension is the only caller, passes values to the bridge as env
-    ├── log.mjs               # bridge.log ownership: console.* redirect to append stream + ISO-UTC timestamp on every line + 1 MB rotation to bridge.log.1 (MIRROR_LOG_FILE override); imported first so redirection is active at load; MIRROR_LOGGING=0 disables all file logging
-    ├── screen.mjs            # pure screen helpers (normalize/diff)
-    ├── commands.mjs          # pure slash-command list builder (STANDALONE FALLBACK: prompt templates from disk + static built-ins; the command manifest — the session's full list incl. skills — wins on merge when present)
-    ├── tmux.mjs              # shared tmux binary resolution (MIRROR_TMUX > PATH > /nix/store) + tmuxExec (capture/send-keys/has-session/kill-pane); used by registry.mjs, server.mjs and the extension (index.ts)
+│  ── THE extension package (repo root == package root) ──
+├── package.json                  # pi package: entry, files, scripts
+├── package-lock.json             # pinned deps (npm)
+├── mirror.json                   # reference shape only; see Conventions
+├── index.ts                      # pi extension entry: registration, /mirror-*, mirror_offer
+├── lib/
+│   ├── handover.mjs              # handover state machine, injected effects
+│   └── handover.d.mts            # declarations for handover.mjs
+└── bridge/                       # Node HTTP+WS bridge (dep: ws only)
+    ├── nerdfont.woff2 / nerdfont-bold.woff2   # bundled Nerd Font
+    ├── server.mjs                # HTTP router + /stream WS + lifecycle
+    ├── auth.mjs                  # shared secret + /auth rate limiting
+    ├── registry.mjs              # sessions, capture loop, fan-out, liveness
+    ├── offers.mjs                # in-memory file-offer registry
+    ├── config.mjs                # user-config reader (extension is caller)
+    ├── log.mjs                   # bridge.log ownership
+    ├── screen.mjs                # pure screen helpers
+    ├── commands.mjs              # slash-command list builder (fallback)
+    ├── tmux.mjs                  # tmux binary resolution + tmuxExec
     └── web/
-        ├── index.html        # mobile UI (composer = only writing input; read-only xterm; slash-command autocomplete — closes on outside tap); PWA: theme tokens on :root, status dot, manifest/icon links. `scrollback: __SCROLLBACK__` is a sentinel the bridge substitutes at serve time (server.mjs) with SCROLLBACK_LINES — the client scrollback follows historyLimit
-        ├── manifest.json     # PWA manifest (installable home-screen app; standalone, #0b0e14, icon.svg)
-        ├── icon.svg          # PWA icon + favicon (dark tile, terminal-green π, mirror arrow)
-        ├── commands.js       # pure client autocomplete helpers (matchCommands/buildCompletion), shared with tests
-        ├── frames.js         # pure client WS frame-kind discriminator (classifyFrame; CONTROL_TYPES = size|closed|sessions|files), shared with tests
-        ├── offers.js         # pure client offer-list logic (Web VII ticket 04: offersFor filter-to-session, applyOffer replace, dropOffer gone-drop, offerLight the mail light), shared with tests
-        └── xterm.js / xterm.css   # vendored xterm 5.3.0 (no CDN — LAN-only product)
+        ├── index.html            # mobile UI (PWA, xterm, autocomplete)
+        ├── manifest.json         # PWA manifest
+        ├── icon.svg              # PWA icon + favicon
+        ├── commands.js           # pure client autocomplete helpers
+        ├── frames.js             # pure frame-kind discriminator
+        ├── offers.js             # pure offer-list logic
+        └── xterm.js / xterm.css # vendored xterm 5.3.0
 ```
-
-Install: `pi install <path-to-repo>` (local) or `pi install git:<host>/<owner>/<repo>` (repo root == package root, cf. pi-discord-bridge). pi reads `package.json` → `pi.extensions`, jiti-loads `index.ts`; a git install also runs `npm install --omit=dev` at the clone root (the `ws` dep). No build step.
-
 
 ## Conventions
 
-- **No build step** — pi (jiti) loads `index.ts` directly; Node ≥ 26, ESM (`.mjs`).
-- **One check command:** `npm run check` = typecheck + lint + tests (wired to CI);
-  dev-box variant: `MIRROR_WEBUI_NO_BROWSER=1 npm run check`. The suite drives
-  the real extension — no manual checks are required before shipping.
-- **State follows the user, never the install** — config (`mirror.json`), the
-  shared secret and bridge state (manifest, log, pid) all live in the
-  user-state dir `~/.pi/mirror/`; the packaged `mirror.json` is the reference
-  shape only.
+- **No build step** — pi (jiti) loads `index.ts` directly; Node ≥ 26, ESM.
