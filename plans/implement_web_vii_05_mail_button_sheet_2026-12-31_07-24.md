@@ -138,3 +138,7 @@ OOM-kills the machine (which already carries other heavy processes). The
 ramp's origin (my block vs. this box's Playwright/Chromium version vs. box
 load) is unisolated; no more browser runs on this machine until that is
 known, per the user's call.
+
+Accepted: 2027-01-02 — the user tested file offering end-to-end on the phone
+after 84afaa5 and confirmed it works; ticket 05 is done. The real-browser
+run stays CI's check.
